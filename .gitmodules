@@ -1,0 +1,15 @@
+[submodule "third_party/i2rt"]
+	path = third_party/i2rt
+	url = https://github.com/i2rt-robotics/i2rt.git
+[submodule "third_party/policy/openpi"]
+	path = third_party/policy/openpi
+	url = git@github.com:Hatty-z/openpi.git
+	branch = freemani
+[submodule "third_party/policy/molmoact2"]
+	path = third_party/policy/molmoact2
+	url = git@github.com:Hatty-z/molmoact2.git
+	branch = freemani
+[submodule "third_party/policy/abc"]
+	path = third_party/policy/abc
+	url = git@github.com:Hatty-z/abc.git
+	branch = freemani

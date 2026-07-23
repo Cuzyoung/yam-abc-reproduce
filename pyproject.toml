@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "freemani"
+version = "0.1.0"
+description = "FreeMani: a teleop -> train -> deploy pipeline for the YAM (i2rt) robot"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+authors = [{ name = "FreeMani contributors" }]
+dependencies = [
+    "numpy>=1.24",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# Hardware robot control. NOTE: i2rt is installed from its own repo, not PyPI
+# (see README). It is intentionally NOT listed here so the package installs
+# and the full mock stack runs without any robot hardware/SDK present.
+robot = []
+camera = ["opencv-python>=4.8", "pyudev>=0.24"]
+realsense = ["pyrealsense2>=2.54"]
+gui = ["fastapi>=0.110", "uvicorn[standard]>=0.27", "pydantic>=2.6", "websockets>=12", "opencv-python>=4.8"]
+lerobot = ["lerobot[dataset]>=0.5"]     # LeRobot dataset v3.0 (pi / molmoact2 consume this)
+abc = ["mcap>=1.4", "protobuf>=5", "mcap-protobuf-support>=0.5", "av>=12"]  # ABC release-mcap writer
+convert = ["lerobot[dataset]>=0.5", "mcap>=1.4", "protobuf>=5", "mcap-protobuf-support>=0.5", "av>=12"]
+# Client-side policy deployment (robot host). Talks to any policy server over
+# the openpi websocket protocol; needs no torch/jax. openpi-client is the
+# lightweight client package, installed from the submodule:
+#   uv pip install -e third_party/policy/openpi/packages/openpi-client
+deploy = ["websockets>=12", "msgpack>=1.0"]
+dev = ["pytest>=8.0", "ruff>=0.4", "httpx>=0.27", "opencv-python>=4.8"]
+
+[project.scripts]
+freemani-gui = "freemani.cli:gui"
+freemani-teleop = "freemani.cli:teleop"
+freemani-convert = "freemani.cli:convert"
+freemani-viz = "freemani.cli:viz"
+freemani-cameras = "freemani.cli:cameras"
+freemani-deploy = "freemani.deploy.run:deploy"
+
+[tool.setuptools.packages.find]
+include = ["freemani*"]
+
+[tool.setuptools.package-data]
+freemani = ["gui/static/*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]

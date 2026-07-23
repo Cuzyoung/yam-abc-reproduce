@@ -1,0 +1,307 @@
+"""Per-backend command builders for Job-backed work (train / deploy).
+
+The Train tab submits one canonical ``params`` dict (see gui/train_schema.py for
+the fields per backend). Here we translate it into the *real* launch command for
+each policy's own repo/env. All trainers emit ``@metric {"step":..,"loss":..}``
+lines (openpi/molmoact2/abc were patched) so the GUI draws a live loss curve.
+
+The Deploy tab submits a similar dict; ``build_deploy_command`` launches the
+policy SERVER for that backend in its own venv (same-machine topology). The
+client runs in-session (see gui/session.py start_deploy).
+"""
+
+from __future__ import annotations
+
+import shlex
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_OPENPI = _REPO_ROOT / "third_party" / "policy" / "openpi"
+_MOLMOACT = _REPO_ROOT / "third_party" / "policy" / "molmoact2"
+_ABC = _REPO_ROOT / "third_party" / "policy" / "abc"
+_LEROBOT_HOME = _REPO_ROOT / "data" / "lerobot"      # openpi/molmoact2 resolve repo_id here
+_ABC_CACHE = _REPO_ROOT / "data" / "abc_cache"       # abc reads its prepared cache here
+_SERVERS = _REPO_ROOT / "freemani" / "deploy" / "servers"   # per-backend server scripts
+# openpi-client (msgpack wire) isn't pip-installed in the molmoact2/abc venvs;
+# pull it in via PYTHONPATH instead of a full uv resolve.
+_OPENPI_CLIENT = _OPENPI / "packages" / "openpi-client" / "src"
+_DEPLOY_PORT = {"pi0": 8000, "pi05": 8001, "molmoact2": 8202, "abc": 8300}
+
+# Each backend's own submodule venv (see docs/training.md), used to preflight it exists.
+_BACKEND_VENV = {
+    "pi0": _OPENPI / ".venv",
+    "pi05": _OPENPI / ".venv",
+    "molmoact2": _MOLMOACT / "experiments" / ".venv",
+    "abc": _ABC / ".venv",
+}
+
+
+def _require_backend_venv(backend: str) -> None:
+    venv = _BACKEND_VENV.get(backend)
+    if venv is not None and not (venv / "bin" / "python").exists():
+        proj = venv.parent
+        rel = proj.relative_to(_REPO_ROOT) if proj.is_relative_to(_REPO_ROOT) else proj
+        raise ValueError(
+            f"{backend} environment is not set up ({venv}/bin/python missing). "
+            f"Set it up once:  cd {rel} && uv sync"
+        )
+
+
+def _bash(script: str) -> tuple[list[str], str]:
+    return ["bash", "-lc", script], script
+
+
+def _int(v, d):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return d
+
+
+# --- pi0 / pi0.5 (openpi, JAX) -----------------------------------------------
+# Both run through the same openpi trainer; only the config name differs
+# (pi0_yam* vs pi05_yam*), so they share one builder body.
+def _train_openpi(p: dict, cfg: str) -> tuple[list[str], str]:
+    ds = p.get("dataset", "put_the_bottle_into_the_bin")
+    # Preflight that the LeRobot dataset exists under data/lerobot (where the GUI points
+    # HF_LEROBOT_HOME), reporting what's available if not.
+    if ds and not (_LEROBOT_HOME / ds).exists():
+        have = sorted(d.name for d in _LEROBOT_HOME.glob("*") if d.is_dir()) if _LEROBOT_HOME.exists() else []
+        raise ValueError(
+            f"dataset {ds!r} not found under {_LEROBOT_HOME} — run freemani-convert first. "
+            f"Available: {have or '(none)'}"
+        )
+    run = p.get("run_name", "yam_pp")
+    gpus = _int(p.get("gpus"), 1)
+    bpg = _int(p.get("batch_per_gpu"), 16)
+    steps = _int(p.get("steps"), 30000)
+    resume = " --resume" if p.get("resume") else ""
+    sc = (p.get("start_checkpoint") or "").strip()
+    base = f" --weight-loader.params-path={shlex.quote(sc)}" if sc else ""
+    # Arm count (2 = bimanual 14-D default, 1 = single-arm 7-D): must match between the
+    # norm-stats and train steps, so pass it to both.
+    arms = _int(p.get("arms"), 2)
+    script = (
+        f"cd {_OPENPI} && export HF_LEROBOT_HOME={_LEROBOT_HOME} HF_HUB_OFFLINE=1 && "
+        f"echo '[freemani] computing norm stats for {ds} (a few min; tqdm may not stream)...' && "
+        f"uv run scripts/compute_norm_stats.py --config-name {cfg} --repo-id {ds} --num-arms {arms} && "
+        f"echo '[freemani] launching train.py — JAX compile + weight load first; first loss line can take 5-15 min...' && "
+        f"XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 uv run scripts/train.py {cfg} "
+        f"--exp-name={run} --data.repo-id={ds} --data.num-arms={arms} "
+        f"--num-train-steps={steps} --batch-size={bpg * gpus} --fsdp-devices={gpus} "
+        f"--model.action-horizon={_int(p.get('chunk_size'), 50)} "
+        f"--lr-schedule.peak-lr={p.get('lr', '2.5e-5')} "
+        f"--log-interval={_int(p.get('log_freq'), 100)} --save-interval={_int(p.get('save_freq'), 5000)} "
+        f"--seed={_int(p.get('seed'), 0)}{resume}{base} --no-wandb-enabled --overwrite"
+    )
+    return _bash(script)
+
+
+def _train_pi0(p: dict) -> tuple[list[str], str]:
+    return _train_openpi(p, "pi0_yam_lora" if p.get("train_mode") == "lora" else "pi0_yam")
+
+
+def _train_pi05(p: dict) -> tuple[list[str], str]:
+    return _train_openpi(p, "pi05_yam_lora" if p.get("train_mode") == "lora" else "pi05_yam")
+
+
+# --- molmoact2 (PyTorch, torchrun) ------------------------------------------
+def _train_molmoact2(p: dict) -> tuple[list[str], str]:
+    ds = p.get("dataset", "put_the_bottle_into_the_bin")
+    run = p.get("run_name", "yam_pp")
+    gpus = _int(p.get("gpus"), 8)
+    bpg = _int(p.get("batch_per_gpu"), 2)
+    ckpt = p.get("start_checkpoint") or "allenai/MolmoAct2-BimanualYAM"
+    mode = p.get("train_mode", "fft")
+    # train_mode -> ft flags
+    ft_vlm = "false" if mode == "action_expert_only" else "true"
+    ft_embed = "none" if mode == "action_expert_only" else "lm_head"
+    lora = " --lora_enable=true" if mode == "lora" else ""
+    lrs = (
+        f"--llm_learning_rate={p.get('lr_llm', '1e-5')} "
+        f"--vit_learning_rate={p.get('lr_vit', '5e-6')} "
+        f"--connector_learning_rate={p.get('lr_connector', '5e-6')} "
+        f"--action_expert_learning_rate={p.get('lr_action_expert', '5e-5')}"
+    )
+    resume = " --resume" if p.get("resume") else ""
+    exp = _MOLMOACT / "experiments"       # training lives here (own venv w/ olmo + torch cu128)
+    # Environment learned from a verified single-GPU smoke run on the RTX 5090:
+    #  - run in experiments/.venv (torch 2.10+cu128 for sm_120), NOT the root server env
+    #  - LD_LIBRARY_PATH must include the venv's nvidia/*/lib so torchcodec finds libnppicc
+    #  - MOLMO_DATA_DIR is read unconditionally by olmo's data loader
+    #  - WANDB_* satisfy omegaconf ${oc.env:...} interpolation even in disabled mode
+    #  - expandable_segments lets the 4B model + batch 1 fit in 32 GB (peak ~31 GB)
+    # A generic single-dataset mixture ("freemani_yam") reads the repo_id + action
+    # horizon from env, so the GUI drives the dataset without editing data_mixtures.py.
+    script = (
+        f"cd {exp} && "
+        f"export HF_LEROBOT_HOME={_LEROBOT_HOME} MOLMO_DATA_DIR={_REPO_ROOT}/data/molmo_data "
+        f"FREEMANI_LEROBOT_REPO={ds} FREEMANI_ACTION_HORIZON={_int(p.get('chunk_size'), 30)} "
+        f"WANDB_MODE=disabled WANDB_API_KEY= WANDB_PROJECT=freemani WANDB_ENTITY=freemani "
+        f"PYTHONPATH={exp} PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True && "
+        f"export LD_LIBRARY_PATH=\"$(ls -d {exp}/.venv/lib/python*/site-packages/nvidia/*/lib | tr '\\n' ':')$LD_LIBRARY_PATH\" && "
+        f"mkdir -p {_REPO_ROOT}/data/molmo_data && "
+        f"{exp}/.venv/bin/torchrun --standalone --nproc-per-node={gpus} "
+        f"launch_scripts/train_lerobot.py {ckpt} freemani_yam "
+        f"--wandb.name={run} --wandb.project=freemani --wandb.entity=freemani "
+        f"--save_folder=checkpoints/finetune/{run} "
+        f"--max_duration={_int(p.get('steps'), 50000)} "
+        f"--device_batch_size={bpg} --global_batch_size={bpg * gpus} "
+        f"--save_interval={_int(p.get('save_freq'), 10000)} "
+        f"--num_workers=4 --pin_memory=true "
+        f"--packing=false --dynamic_seq_len=true "
+        f"--ft_vlm={ft_vlm} --ft_action_expert=true --ft_embedding={ft_embed}{lora} "
+        f"--seed={_int(p.get('seed'), 0)}{resume} {lrs}"
+    )
+    return _bash(script)
+
+
+# --- abc (ABC-DiT, torchrun) -------------------------------------------------
+def _train_abc(p: dict) -> tuple[list[str], str]:
+    run = p.get("run_name", "yam_pp")
+    gpus = _int(p.get("gpus"), 8)
+    # tyro bool flags are --lora/--no-lora and --load-pretrained (not =true).
+    lora = " --lora" if p.get("train_mode") == "lora" else " --no-lora"
+    # Fine-tune from a pretrained DiT if a checkpoint is given: --pretrained-ckpt
+    # sets the path (default would be cache/abc_dit_xl_200k_model.pt). Anchor a
+    # relative path to the repo root (the command cd's into the abc repo first).
+    sc = p.get("start_checkpoint") or ""
+    if sc and not Path(sc).is_absolute() and (_REPO_ROOT / sc).exists():
+        sc = str((_REPO_ROOT / sc).resolve())
+    pretrained = f" --load-pretrained --pretrained-ckpt {shlex.quote(sc)}" if sc else ""
+    # abc reads its prepared cache (freemani-convert --to abc -> episode_*.mcap, then
+    # abc's export_mcap.py -> $ABC_CACHE/{train,val}_real + norm_stats.json). The
+    # "freemani" mixture preset (config.py) points at those real-only dirs; without it
+    # the default "bottles" preset also requires train_sim/val_sim and validate fails.
+    # PYTHONUNBUFFERED=1 so train_loop's "step N loss ..." lines reach the GUI live.
+    # Run abc's own venv directly (its torch==2.11.0+cu128 supports the RTX 5090 sm_120).
+    script = (
+        f"cd {_ABC} && export ABC_CACHE={_ABC_CACHE} PYTHONUNBUFFERED=1 && "
+        f"{_ABC}/.venv/bin/torchrun --standalone --nproc-per-node={gpus} train.py "
+        f"--cache-root={_ABC_CACHE} --mixture-preset=freemani "
+        f"--batch-size={_int(p.get('batch_per_gpu'), 90)} --train-steps={_int(p.get('steps'), 75000)} "
+        f"--ckpt-every={_int(p.get('save_freq'), 5000)} --log-every={_int(p.get('log_freq'), 50)} "
+        f"--optim.learning-rate={p.get('lr', '1e-4')} --model.chunk-length={_int(p.get('chunk_size'), 30)} "
+        f"--seed={_int(p.get('seed'), 123)}{lora}{pretrained} --run-name={run}"
+    )
+    return _bash(script)
+
+
+_TRAIN = {"pi0": _train_pi0, "pi05": _train_pi05, "molmoact2": _train_molmoact2, "abc": _train_abc}
+
+
+def build_train_command(params: dict) -> tuple[list[str], str]:
+    backend = params.get("backend", "pi0")
+    fn = _TRAIN.get(backend)
+    if fn is None:
+        raise ValueError(f"unknown train backend {backend!r}")
+    _require_backend_venv(backend)
+    return fn(params)
+
+
+# --- deploy: launch the policy SERVER in its backend's venv -----------------
+# Each server runs in its own repo's venv (jax for openpi, torch cu128 for
+# molmoact2/abc — sm_120). Non-default flags/envs below were verified end-to-end
+# on the RTX 5090 (see freemani/deploy). The client runs in-session, not here.
+def _deploy_openpi(ckpt, prompt, port, p, default_cfg):
+    cfg = p.get("config") or default_cfg
+    # {pi0,pi05}_yam's YamInputs reads observation/image|left_wrist|right_wrist +
+    # observation/state; create_trained_policy skips the config repack at inference, so the
+    # server must map the contract's camera roles + state onto those keys.
+    ikm = p.get("image_key_map", "top=image,left=left_wrist,right=right_wrist")
+    return (
+        f"cd {_OPENPI} && XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 "
+        f"{_OPENPI}/.venv/bin/python {_SERVERS}/openpi_server.py "
+        f"--config {shlex.quote(cfg)} --checkpoint {shlex.quote(ckpt)} "
+        f"--port {port} --prompt {shlex.quote(prompt)} "
+        f"--flatten-prefix observation/ --image-key-map {shlex.quote(ikm)} "
+        f"--state-key observation/state"
+    )
+
+
+def _train_deploy_pi0(ckpt, prompt, port, p):
+    return _deploy_openpi(ckpt, prompt, port, p, "pi0_yam_lora")
+
+
+def _train_deploy_pi05(ckpt, prompt, port, p):
+    return _deploy_openpi(ckpt, prompt, port, p, "pi05_yam_lora")
+
+
+def _train_deploy_molmoact2(ckpt, prompt, port, p):
+    # Runs in experiments/.venv (torch cu128 works on sm_120; the root server env
+    # torch 2.5.1+cu121 does not). ckpt = a local HF-format dir (OLMo-core finetune
+    # converted via convert_molmoact2_to_hf). norm-tag auto-detected from norm_stats.json.
+    exp = _MOLMOACT / "experiments"
+    ck = f"--checkpoint {shlex.quote(ckpt)} " if ckpt else ""
+    return (
+        f"cd {_MOLMOACT} && PYTHONPATH={_OPENPI_CLIENT} "
+        f"{exp}/.venv/bin/python {_SERVERS}/molmoact_server.py "
+        f"{ck}--molmoact-repo {_MOLMOACT} --port {port} --device cuda:0 --dtype bfloat16"
+    )
+
+
+def _train_deploy_abc(ckpt, prompt, port, p):
+    # abc's own venv (torch 2.11+cu128). A LoRA checkpoint is auto-merged by the
+    # server before load. ABC_CACHE holds norm_stats/DINOv3/CLIP.
+    # ABC_DEBUG_DUMP: server writes the first live obs (per-camera PNGs + state.npy)
+    # here so it can be diffed against a known-good reference to catch an obs shift.
+    dump = _REPO_ROOT / "data" / "abc_debug"
+    return (
+        f"cd {_ABC} && ABC_CACHE={_ABC_CACHE} PYTHONPATH={_ABC}:{_OPENPI_CLIENT} "
+        f"ABC_DEBUG_DUMP={dump} "
+        f"{_ABC}/.venv/bin/python {_SERVERS}/abc_server.py "
+        f"--checkpoint {shlex.quote(ckpt)} --prompt {shlex.quote(prompt)} "
+        f"--port {port} --device cuda"
+    )
+
+
+_DEPLOY = {"pi0": _train_deploy_pi0, "pi05": _train_deploy_pi05,
+           "molmoact2": _train_deploy_molmoact2, "abc": _train_deploy_abc}
+
+
+def build_deploy_command(params: dict) -> tuple[list[str], str]:
+    """Launch the policy SERVER for ``backend`` in its own venv (same-machine
+    topology). For a remote GPU box, run the same script there and point the
+    in-session client at its host:port instead."""
+    backend = params.get("backend", "pi0")
+    fn = _DEPLOY.get(backend)
+    if fn is None:
+        raise ValueError(f"unknown deploy backend {backend!r}")
+    _require_backend_venv(backend)
+    ckpt = params.get("checkpoint", "")
+    # The command cd's into the backend repo before launching, so a relative
+    # checkpoint (e.g. "data/molmoact2_hf/...") would resolve against the submodule,
+    # not the FreeMani root. Anchor relative paths to the repo root; leave absolute
+    # paths and HF repo ids (no slash / not an existing path) untouched.
+    if ckpt and not Path(ckpt).is_absolute() and (_REPO_ROOT / ckpt).exists():
+        ckpt = str((_REPO_ROOT / ckpt).resolve())
+    prompt = params.get("prompt", "")
+    port = _int(params.get("port"), _DEPLOY_PORT.get(backend, 8000))
+    return _bash(fn(ckpt, prompt, port, params))
+
+
+# --- convert: run freemani-convert as a job so its progress streams to the GUI --------
+def build_convert_command(params: dict) -> tuple[list[str], str]:
+    """Run freemani-convert (recorded episodes -> LeRobot/ABC dataset) in the FreeMani
+    venv so the GUI can stream its progress like any other job — no terminal needed."""
+    task = (params.get("task") or params.get("dataset") or "").strip()
+    src = params.get("src") or (f"data/episodes/{task}" if task else "")
+    if not src:
+        raise ValueError("convert needs a task (data/episodes/<task>) or an explicit src path")
+    fmt = params.get("to", "lerobot")
+    repo_id = (params.get("repo_id") or task or "freemani/dataset").strip()
+    script = (
+        f"cd {_REPO_ROOT} && {_REPO_ROOT}/.venv/bin/freemani-convert "
+        f"{shlex.quote(src)} --to {shlex.quote(fmt)} --repo-id {shlex.quote(repo_id)}"
+    )
+    return _bash(script)
+
+
+def build_command(kind: str, params: dict) -> tuple[list[str], str]:
+    if kind == "train":
+        return build_train_command(params)
+    if kind == "deploy":
+        return build_deploy_command(params)
+    if kind == "convert":
+        return build_convert_command(params)
+    raise ValueError(f"unknown job kind {kind!r}")
