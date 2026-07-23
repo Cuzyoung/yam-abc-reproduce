@@ -4,13 +4,13 @@ from pathlib import Path
 
 import numpy as np
 
-from freemani.data.schema import (
+from yam_abc_reproduce.data.schema import (
     WRITE_COMPLETE_FLAG,
     EpisodeMeta,
     cam_image_key,
     cam_timestamp_key,
 )
-from freemani.teleop.loop import ControlLoop
+from yam_abc_reproduce.teleop.loop import ControlLoop
 
 
 def test_records_complete_episode(mock_station, mock_devices):

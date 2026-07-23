@@ -6,7 +6,7 @@ button toggles recording, driven off the controller's ``read_inputs()``.
 
 import numpy as np
 
-from freemani.teleop.loop import ControlLoop
+from yam_abc_reproduce.teleop.loop import ControlLoop
 
 
 class _FakeRobot:
@@ -42,7 +42,7 @@ class _FakeAgent:
 
 
 def _loop_with_agent():
-    from freemani.runtime import ArmUnit
+    from yam_abc_reproduce.runtime import ArmUnit
 
     agent = _FakeAgent()
     loop = ControlLoop([ArmUnit("left", _FakeRobot(), agent)], cameras=[], control_hz=0)

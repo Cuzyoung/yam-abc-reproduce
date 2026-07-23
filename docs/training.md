@@ -10,8 +10,8 @@ The backend decides the format:
 
 | Backend | Format | Command |
 |---|---|---|
-| π<sub>0</sub> / π<sub>0.5</sub>, `molmoact2` | LeRobot | `freemani-convert data/episodes/<task> --to lerobot --repo-id <name>` |
-| `abc` | ABC release MCAP | `freemani-convert data/episodes/<task> --to abc --repo-id <name>` |
+| π<sub>0</sub> / π<sub>0.5</sub>, `molmoact2` | LeRobot | `yam-abc-convert data/episodes/<task> --to lerobot --repo-id <name>` |
+| `abc` | ABC release MCAP | `yam-abc-convert data/episodes/<task> --to abc --repo-id <name>` |
 
 The **Convert** panel runs this for you — no terminal needed:
 
@@ -20,18 +20,18 @@ The **Convert** panel runs this for you — no terminal needed:
 | **task** | Folder under `data/episodes` to convert. |
 | **format** | `lerobot` (π<sub>0</sub> / π<sub>0.5</sub> / molmoact2) or `abc` (ABC-DiT). |
 | **repo-id** | Output dataset name (defaults to the task name). |
-| **Convert** | Runs `freemani-convert`. |
+| **Convert** | Runs `yam-abc-convert`. |
 
 Sanity-check a LeRobot dataset in the Rerun viewer:
 
 ```bash
-freemani-viz --repo-id <name> --root ./lerobot_ds --episode-index 0
+yam-abc-viz --repo-id <name> --root ./lerobot_ds --episode-index 0
 ```
 
 ## 2. Train (Train tab → Train policy)
 
 **One-time: set up the backend's venv.** Each policy trains in **its own submodule venv**
-(the FreeMani venv doesn't have jax/torch). Create it once for the backend(s) you'll use —
+(the YAM-ABC-Reproduce venv doesn't have jax/torch). Create it once for the backend(s) you'll use —
 the GUI launches training inside it, and if it's missing you'll get a `Failed to spawn`
 traceback:
 
@@ -103,7 +103,7 @@ VRAM. `base checkpoint` is a local HF-format dir (or `allenai/MolmoAct2-Bimanual
 
 ABC does **not** read the raw dataset at train time — it reads a prepared cache at
 `data/abc_cache/`. The GUI's `task`/`dataset` field is **vestigial**: the launcher hard-codes
-`--cache-root=data/abc_cache --mixture-preset=freemani`, which reads
+`--cache-root=data/abc_cache --mixture-preset=yam_abc_reproduce`, which reads
 `{train_real,val_real}/` + `norm_stats.json`.
 
 Build that cache before training:

@@ -13,8 +13,8 @@ venv/
 .ruff_cache/
 .mypy_cache/
 
-# FreeMani data + artifacts (never commit recordings or checkpoints).
-# Anchored to repo root so they don't shadow the freemani/data source package.
+# YAM-ABC-Reproduce data + artifacts (never commit recordings or checkpoints).
+# Anchored to repo root so they don't shadow the yam_abc_reproduce/data source package.
 /data/
 /episodes/
 /checkpoints/

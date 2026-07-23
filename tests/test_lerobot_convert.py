@@ -7,8 +7,8 @@ run in an env with the ``lerobot`` extra to exercise it.
 import numpy as np
 import pytest
 
-from freemani.data.formats import convert_episode
-from freemani.teleop.loop import ControlLoop
+from yam_abc_reproduce.data.formats import convert_episode
+from yam_abc_reproduce.teleop.loop import ControlLoop
 
 pytest.importorskip("lerobot")
 
@@ -24,11 +24,11 @@ def test_default_to_lerobot(mock_station, mock_devices, tmp_path):
     )
 
     out = str(tmp_path / "lerobot_ds")
-    convert_episode(ep, to="lerobot", repo_id="freemani/test", out=out)
+    convert_episode(ep, to="lerobot", repo_id="yam_abc_reproduce/test", out=out)
 
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
-    ds = LeRobotDataset(repo_id="freemani/test", root=out)
+    ds = LeRobotDataset(repo_id="yam_abc_reproduce/test", root=out)
     assert ds.num_episodes == 1
     assert ds.num_frames > 0
     # Both mono and stereo image features exist.

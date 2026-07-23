@@ -28,11 +28,11 @@ import time
 
 import numpy as np
 
-from freemani.config import build_station_config, controller_channel
+from yam_abc_reproduce.config import build_station_config, controller_channel
 
 
 def _leader(cfg, side: str):
-    from freemani.robot.passive_gello import PassiveGelloLeader
+    from yam_abc_reproduce.robot.passive_gello import PassiveGelloLeader
 
     ctype = f"passive_gello_{side}"
     channel = controller_channel(ctype)

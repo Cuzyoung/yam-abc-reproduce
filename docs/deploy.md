@@ -2,7 +2,7 @@
 
 Run a trained policy on the real YAM station. Deployment is split across two machines:
 
-- **Robot host** — the FreeMani GUI/CLI. Reads cameras + joint state, sends an obs dict,
+- **Robot host** — the YAM-ABC-Reproduce GUI/CLI. Reads cameras + joint state, sends an obs dict,
   commands the arms. Transport-only (no torch, no jax); identical for every backend.
 - **GPU box** — one policy **server per backend** (openpi / MolmoAct2 / ABC), each in its
   own venv. All embodiment-specific transforms (image resize/reorder, normalization,
@@ -13,9 +13,9 @@ battle-tested client (reconnect + msgpack). openpi serves it natively; MolmoAct/
 small adapters. Swapping policies is just a different `--host/--port`.
 
 ```
-FreeMani robot host                             GPU box (one server per policy)
+YAM-ABC-Reproduce robot host                             GPU box (one server per policy)
 ┌──────────────────────────────┐   websocket   ┌───────────────────────────────────────┐
-│ freemani-deploy / Deploy tab  │   obs dict    │ openpi_server.py    :8000  (openpi env) │
+│ yam-abc-deploy / Deploy tab  │   obs dict    │ openpi_server.py    :8000  (openpi env) │
 │  cameras + joint state        │ ────────────► │ molmoact_server.py  :8202  (molmoact)   │
 │  → obs → client.get_action    │ ◄──────────── │ abc_server.py       :8300  (abc env)    │
 │  → robot.command_joint_pos    │   {actions}   │  embodiment transforms live HERE        │
@@ -70,7 +70,7 @@ obs = {
 ```
 
 The state/action layout comes from the **same `units` list** used at record time
-(`freemani/data/schema.py`), so training data and live inference agree by construction.
+(`yam_abc_reproduce/data/schema.py`), so training data and live inference agree by construction.
 For a 2-arm YAM: `[left joints(6), left gripper(1), right joints(6), right gripper(1)]` =
 14-D, gripper normalized `[0,1]`.
 
@@ -83,14 +83,14 @@ Each server runs in its backend's submodule venv, installing the lightweight
 ```bash
 cd third_party/policy/openpi                     # its .venv
 uv pip install websockets && uv pip install -e packages/openpi-client
-uv run python ../../../freemani/deploy/servers/openpi_server.py \
+uv run python ../../../yam_abc_reproduce/deploy/servers/openpi_server.py \
     --config pi0_yam_lora \
     --checkpoint checkpoints/<config>/<exp>/<step> \
     --prompt "pick up the red block" --port 8000 \
     --flatten-prefix observation/ \
     --image-key-map top=image,left=left_wrist,right=right_wrist \
     --state-key observation/state
-# The last three flags map FreeMani's contract obs onto the yam config's input keys.
+# The last three flags map YAM-ABC-Reproduce's contract obs onto the yam config's input keys.
 # They are REQUIRED (the GUI passes them too) — without them the first frame is a
 # KeyError: 'observation/image'. For pi0.5 use --config pi05_yam_lora.
 # If your config uses different image keys, change the --image-key-map right-hand sides.
@@ -100,21 +100,21 @@ uv run python ../../../freemani/deploy/servers/openpi_server.py \
 ```bash
 cd third_party/policy/molmoact2                  # its .venv
 uv pip install websockets && uv pip install -e ../openpi/packages/openpi-client
-uv run python ../../../freemani/deploy/servers/molmoact_server.py --port 8202
+uv run python ../../../yam_abc_reproduce/deploy/servers/molmoact_server.py --port 8202
 ```
 
 **ABC:**
 ```bash
 cd third_party/policy/abc                        # its .venv
 uv pip install websockets opencv-python-headless && uv pip install -e ../openpi/packages/openpi-client
-uv run python ../../../freemani/deploy/servers/abc_server.py \
+uv run python ../../../yam_abc_reproduce/deploy/servers/abc_server.py \
     --checkpoint /path/to/ckpt.pt --prompt "put the bottle in the bin" --port 8300
 ```
 
 ## 2. Robot host — run the rollout
 
 Commands run from the repo root with the venv active
-(`cd FreeMani && source .venv/bin/activate`). Install the client side once **before
+(`cd YAM-ABC-Reproduce && source .venv/bin/activate`). Install the client side once **before
 launching the GUI**:
 
 ```bash
@@ -122,7 +122,7 @@ uv pip install -e ".[deploy]"
 uv pip install -e third_party/policy/openpi/packages/openpi-client   # msgpack wire client
 ```
 
-Install these *before* `freemani-gui` — a package added while the GUI is already running
+Install these *before* `yam-abc-gui` — a package added while the GUI is already running
 isn't importable until you restart it, so a running GUI will fail with
 `ModuleNotFoundError: openpi_client`.
 
@@ -133,7 +133,7 @@ the *server* machine — for openpi it's `checkpoints/<config>/<exp>/<step>`), a
 
 **CLI:**
 ```bash
-freemani-deploy --station configs/station_yam.yaml \
+yam-abc-deploy --station configs/station_yam.yaml \
     --host <GPU_BOX_IP> --port 8300 --prompt "put the bottle in the bin" --seconds 60
 ```
 
@@ -154,7 +154,7 @@ the compile, not a hang; the loop logs `first inference: server is JIT-compiling
 
 ## Action space (read this)
 
-The FreeMani client commands **absolute joint positions** (`command_joint_pos`, matching
+The YAM-ABC-Reproduce client commands **absolute joint positions** (`command_joint_pos`, matching
 how teleop is recorded). Make sure your policy's output transform emits absolute joint
 targets — **not deltas or velocities**. A mismatched action space is the #1 cause of a policy that "runs" but does
 nothing sane.

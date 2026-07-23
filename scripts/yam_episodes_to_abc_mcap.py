@@ -48,7 +48,7 @@ from pathlib import Path
 
 import numpy as np
 
-_SCHEMAS = Path(__file__).resolve().parents[1] / "freemani" / "data" / "formats" / "abc_schemas.binpb"
+_SCHEMAS = Path(__file__).resolve().parents[1] / "yam_abc_reproduce" / "data" / "formats" / "abc_schemas.binpb"
 
 # release topic  <-  (source mcap file, {kind: source topic})
 _STATE_MAP = {

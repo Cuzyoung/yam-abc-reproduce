@@ -1,10 +1,10 @@
 import pytest
 
-from freemani.camera.interface import CameraMode
-from freemani.camera.mock_camera import MockCamera
-from freemani.config import CameraConfig, RobotConfig, StationConfig
-from freemani.robot.mock_robot import MockRobot, MockTeleop
-from freemani.runtime import ArmUnit
+from yam_abc_reproduce.camera.interface import CameraMode
+from yam_abc_reproduce.camera.mock_camera import MockCamera
+from yam_abc_reproduce.config import CameraConfig, RobotConfig, StationConfig
+from yam_abc_reproduce.robot.mock_robot import MockRobot, MockTeleop
+from yam_abc_reproduce.runtime import ArmUnit
 
 
 @pytest.fixture

@@ -1,4 +1,4 @@
-# FreeMani
+# YAM-ABC-Reproduce
 
 A lightweight **teleop → collect → train → deploy** pipeline for the
 [YAM](https://github.com/i2rt-robotics/i2rt) (i2rt) bimanual robot arm — the whole loop from
@@ -13,10 +13,10 @@ standard dataset, fine-tune a VLA policy, and run it on the real arms.
 ## How it works
 
 ```
-                    ┌─────────────────────── FreeMani GUI (FastAPI) ───────────────────────┐
+                    ┌─────────────────────── YAM-ABC-Reproduce GUI (FastAPI) ───────────────────────┐
                     │   Collect          Review            Train              Deploy        │
                     └──────┬───────────────┬─────────────────┬───────────────────┬──────────┘
- YAM leader ─teleop─▶ ControlLoop ─▶ EpisodeRecorder    freemani-convert    freemani-deploy
+ YAM leader ─teleop─▶ ControlLoop ─▶ EpisodeRecorder    yam-abc-convert    yam-abc-deploy
    (passive GELLO)   30 Hz, e-stop   default format     ├─▶ LeRobot ─▶ π0/π0.5, MolmoAct2 │ obs dict
         │                 ▲              │              └─▶ ABC MCAP ─▶ ABC-DiT           ▼ (websocket)
      follower ◀───────────┘          CameraHub                                    policy server (GPU box)
@@ -27,14 +27,14 @@ standard dataset, fine-tune a VLA policy, and run it on the real arms.
 
 Clone the repository:
 ```bash
-git clone --recurse-submodules git@github.com:Hatty-z/FreeMani.git
+git clone --recurse-submodules git@github.com:i2rt-robotics/yam-abc-reproduce.git
 ```
 
 Install — for the GUI, collection, review, and connecting to a remote policy server:
 ```bash
-cd FreeMani
+cd YAM-ABC-Reproduce
 uv venv --python 3.12 .venv && source .venv/bin/activate
-# FreeMani
+# YAM-ABC-Reproduce
 uv pip install -e ".[gui,camera,lerobot,deploy,dev]"                 # + [realsense] for RealSense cameras
 uv pip install -e third_party/policy/openpi/packages/openpi-client
 # i2rt
@@ -48,10 +48,10 @@ Hardware wiring (CAN buses, udev names, station/camera config, leader calibratio
 
 ## Quickstart
 
-All `freemani-*` commands assume the repo venv is active — `cd FreeMani && source .venv/bin/activate` first.
+All `yam_abc_reproduce-*` commands assume the repo venv is active — `cd YAM-ABC-Reproduce && source .venv/bin/activate` first.
 
 ```bash
-freemani-gui          # http://localhost:8042
+yam-abc-gui          # http://localhost:8042
 ```
 
 Opens the GUI. **Collect** and **Review** work
@@ -72,24 +72,24 @@ end-to-end — teleoperate, record a few episodes, and inspect them. The **Train
 
 | Command | What it does |
 |---|---|
-| `freemani-gui` | Launch the web GUI (Collect / Review / Train / Deploy) |
-| `freemani-cameras` | List connected cameras + serials for `configs/cameras.yaml` |
-| `freemani-teleop --record "<task>" --seconds 15` | Record one episode headless |
-| `freemani-convert <episodes> --to lerobot\|abc --repo-id <name>` | Convert recorded data for training |
-| `freemani-viz --repo-id <name> --episode-index 0` | Inspect a LeRobot dataset (Rerun) |
-| `freemani-deploy --host <ip> --port <p> --prompt "..."` | Run a policy rollout from the terminal |
+| `yam-abc-gui` | Launch the web GUI (Collect / Review / Train / Deploy) |
+| `yam-abc-cameras` | List connected cameras + serials for `configs/cameras.yaml` |
+| `yam-abc-teleop --record "<task>" --seconds 15` | Record one episode headless |
+| `yam-abc-convert <episodes> --to lerobot\|abc --repo-id <name>` | Convert recorded data for training |
+| `yam-abc-viz --repo-id <name> --episode-index 0` | Inspect a LeRobot dataset (Rerun) |
+| `yam-abc-deploy --host <ip> --port <p> --prompt "..."` | Run a policy rollout from the terminal |
 
 All commands accept `--mock`.
 
 ## Project layout
 
 ```
-freemani/robot/     RobotInterface + yam_adapter (sole i2rt import) + mock
-freemani/camera/    CameraDriver + realsense/decxin drivers + mock + discovery
-freemani/data/      schema, recorder, formats/{default,lerobot,abc}, visualize
-freemani/teleop/    ControlLoop (read → act → command → record, e-stop)
-freemani/deploy/    transport-only client + loop + servers/{openpi,molmoact,abc}
-freemani/gui/       FastAPI server, session, jobs, camera_hub, builders, static frontend
+yam_abc_reproduce/robot/     RobotInterface + yam_adapter (sole i2rt import) + mock
+yam_abc_reproduce/camera/    CameraDriver + realsense/decxin drivers + mock + discovery
+yam_abc_reproduce/data/      schema, recorder, formats/{default,lerobot,abc}, visualize
+yam_abc_reproduce/teleop/    ControlLoop (read → act → command → record, e-stop)
+yam_abc_reproduce/deploy/    transport-only client + loop + servers/{openpi,molmoact,abc}
+yam_abc_reproduce/gui/       FastAPI server, session, jobs, camera_hub, builders, static frontend
 scripts/            calibrate_gello, CAN sudoers setup, ABC data-prep helpers
 configs/            station_yam.yaml, cameras.yaml
 third_party/        i2rt + policy/{openpi,molmoact2,abc} submodules
@@ -116,7 +116,7 @@ sudo bash scripts/setup_can_sudoers.sh   # bring CAN up without a sudo prompt at
 
 ## Acknowledgements
 
-FreeMani stands on excellent open-source work — thanks to their authors and maintainers:
+YAM-ABC-Reproduce stands on excellent open-source work — thanks to their authors and maintainers:
 
 - [i2rt](https://github.com/i2rt-robotics/i2rt) — YAM robot driver, CAN tooling, and hardware interface.
 - [ABC](https://github.com/amazon-far/abc)  — the ABC policy backend.

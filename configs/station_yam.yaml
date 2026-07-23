@@ -1,6 +1,6 @@
-# FreeMani YAM station config.
+# YAM-ABC-Reproduce YAM station config.
 #
-# Robot is reached through i2rt (see freemani/robot/yam_adapter.py). CAN channels
+# Robot is reached through i2rt (see yam_abc_reproduce/robot/yam_adapter.py). CAN channels
 # follow the YAM udev convention: leader = can_lead_l/r, follower = can_left/right.
 
 robot:

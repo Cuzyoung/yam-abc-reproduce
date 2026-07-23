@@ -7,8 +7,8 @@ import pytest
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
-from freemani.config import CameraConfig, RobotConfig, StationConfig  # noqa: E402
-from freemani.gui.server import create_app  # noqa: E402
+from yam_abc_reproduce.config import CameraConfig, RobotConfig, StationConfig  # noqa: E402
+from yam_abc_reproduce.gui.server import create_app  # noqa: E402
 
 
 @pytest.fixture

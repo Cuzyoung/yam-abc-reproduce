@@ -2,9 +2,9 @@
 
 import numpy as np
 
-from freemani.data.formats import get_reader
-from freemani.data.schema import action_joint_key, cam_image_key, joint_pos_key
-from freemani.teleop.loop import ControlLoop
+from yam_abc_reproduce.data.formats import get_reader
+from yam_abc_reproduce.data.schema import action_joint_key, cam_image_key, joint_pos_key
+from yam_abc_reproduce.teleop.loop import ControlLoop
 
 
 def test_default_roundtrip(mock_station, mock_devices):

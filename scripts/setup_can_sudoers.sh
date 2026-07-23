@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-time setup: install a scoped passwordless-sudo rule so the FreeMani backend
+# One-time setup: install a scoped passwordless-sudo rule so the YAM-ABC-Reproduce backend
 # can bring the CAN buses up without a password prompt. Matches the ip-link commands
 # in i2rt's third_party/i2rt/scripts/reset_all_can.sh (run at go-live and via the
 # GUI "Reset CAN" action).
@@ -14,13 +14,13 @@ fi
 
 USER_NAME="${SUDO_USER:-$(whoami)}"
 IP="$(command -v ip || echo /usr/sbin/ip)"
-SUDOERS_FILE="/etc/sudoers.d/freemani-can"
+SUDOERS_FILE="/etc/sudoers.d/yam-abc-can"
 
 cat > "$SUDOERS_FILE" <<EOF
-# Allow ${USER_NAME} to bring CAN interfaces up/down without a password (FreeMani).
+# Allow ${USER_NAME} to bring CAN interfaces up/down without a password (YAM-ABC-Reproduce).
 # Installed by scripts/setup_can_sudoers.sh — scoped to can* interfaces only.
-Cmnd_Alias FREEMANI_CAN = ${IP} link set can* down, ${IP} link set can* up type can bitrate 1000000
-${USER_NAME} ALL=(ALL) NOPASSWD: FREEMANI_CAN
+Cmnd_Alias YAM_ABC_CAN = ${IP} link set can* down, ${IP} link set can* up type can bitrate 1000000
+${USER_NAME} ALL=(ALL) NOPASSWD: YAM_ABC_CAN
 EOF
 
 chmod 0440 "$SUDOERS_FILE"

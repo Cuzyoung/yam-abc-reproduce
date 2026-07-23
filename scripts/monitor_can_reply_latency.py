@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Passive SocketCAN reply-cadence monitor for the FreeMani YAM station.
+"""Passive SocketCAN reply-cadence monitor for the YAM-ABC-Reproduce YAM station.
 
 This tool only receives CAN frames.  It never transmits a CAN command, so it
 is safe to keep running while normal teleoperation is active.

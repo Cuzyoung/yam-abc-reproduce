@@ -1,4 +1,4 @@
-# Camera roster for a FreeMani station.
+# Camera roster for a YAM-ABC-Reproduce station.
 #
 # type:    decxin_mono | decxin_stereo | realsense | mock
 # role:    top | left | right | wrist   (logical placement; drives schema keys)
@@ -11,7 +11,7 @@ cameras:
     type: realsense
     role: top
     mode: mono
-    serial: "128422272025"   # RealSense S/N (freemani-cameras)
+    serial: "128422272025"   # RealSense S/N (yam-abc-cameras)
     width: 640
     height: 480
     fps: 30

@@ -4,13 +4,13 @@ from pathlib import Path
 
 import numpy as np
 
-from freemani.camera.interface import CameraMode
-from freemani.camera.mock_camera import MockCamera
-from freemani.config import RobotConfig, StationConfig
-from freemani.data.schema import EpisodeMeta
-from freemani.robot.mock_robot import MockRobot, MockTeleop
-from freemani.runtime import ArmUnit, build_arm_units
-from freemani.teleop.loop import ControlLoop
+from yam_abc_reproduce.camera.interface import CameraMode
+from yam_abc_reproduce.camera.mock_camera import MockCamera
+from yam_abc_reproduce.config import RobotConfig, StationConfig
+from yam_abc_reproduce.data.schema import EpisodeMeta
+from yam_abc_reproduce.robot.mock_robot import MockRobot, MockTeleop
+from yam_abc_reproduce.runtime import ArmUnit, build_arm_units
+from yam_abc_reproduce.teleop.loop import ControlLoop
 
 
 def test_build_arm_units_defaults_to_two_arms():

@@ -58,7 +58,7 @@ derived from the type (`yam_left`→`can_left`, `yam_lead_left`→`can_lead_l`).
 List what's connected (each line shows a serial):
 
 ```bash
-freemani-cameras
+yam-abc-cameras
 ```
 
 Put a distinct `serial:` in `configs/cameras.yaml` for each camera (required when
@@ -93,14 +93,14 @@ If a follower joint moves the *opposite* way during teleop, flip that joint's si
 ## 5. Verify teleop
 
 ```bash
-freemani-gui                       # http://localhost:8042, Collect tab, previews go live
+yam-abc-gui                       # http://localhost:8042, Collect tab, previews go live
 ```
 
 With the buses up, confirm the **YAM leader floats freely in your hand**. Press **Start Teleop**: the
 follower eases to the leader's pose, then tracks. It should **never snap**. Watch
 the live previews and the loop-Hz readout.
 
-Prefer headless? `freemani-teleop --seconds 15` runs teleop from the terminal.
+Prefer headless? `yam-abc-teleop --seconds 15` runs teleop from the terminal.
 
 ## Safety
 

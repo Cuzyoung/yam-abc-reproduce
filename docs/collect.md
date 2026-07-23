@@ -5,7 +5,7 @@ training. Assumes the station is up — see [hardware.md](hardware.md); run ever
 the repo root with the venv active. Next step: [training.md](training.md).
 
 ```bash
-freemani-gui          # http://localhost:8042 ; the Collect tab opens by default
+yam-abc-gui          # http://localhost:8042 ; the Collect tab opens by default
 ```
 
 ## Top bar (all tabs)
@@ -36,8 +36,8 @@ Typical flow:
    saved for the current task.
 5. **E-STOP** halts all motion; **Reset Session** → **Start Teleop** to re-arm.
 
-Episodes are saved under `data/episodes/<task>/` in FreeMani's default format. Headless
-alternative: `freemani-teleop --record "<task>" --seconds 15` records one episode.
+Episodes are saved under `data/episodes/<task>/` in YAM-ABC-Reproduce's default format. Headless
+alternative: `yam-abc-teleop --record "<task>" --seconds 15` records one episode.
 
 ### Station rail (left)
 
@@ -69,7 +69,7 @@ Edits apply on the next Start Teleop (or Preview); camera edits are saved back t
 | **Recovery** | **Reset CAN** | Bounce the CAN buses at the OS level — for a wedged/flaky bus. Does not touch the arms. |
 | | **Power Off Arms** | De-energize both follower motors (torque off) — the arms go **limp**, so support them first. |
 | | **Reset Session** | Recover after E-STOP or a failed start without restarting the GUI: stops the loop, releases the arms, and resets CAN so the next Start Teleop rebuilds cleanly. |
-| **Session** | **End Session** | E-stop, stop deploy jobs, and close the GUI service. You must restart `freemani-gui` afterward. |
+| **Session** | **End Session** | E-stop, stop deploy jobs, and close the GUI service. You must restart `yam-abc-gui` afterward. |
 | — | **E-STOP** | Immediate stop: cease commanding and hold every arm in place (**still powered**). Recover with **Reset Session** → **Start Teleop**. |
 
 > **E-STOP vs Power Off Arms:** E-STOP keeps the motors energized so the arm *holds its

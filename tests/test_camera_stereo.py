@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from freemani.camera.decxin_stereo import split_side_by_side
+from yam_abc_reproduce.camera.decxin_stereo import split_side_by_side
 
 
 def test_split_side_by_side():
