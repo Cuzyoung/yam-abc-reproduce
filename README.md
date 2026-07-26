@@ -125,7 +125,7 @@ YAM-ABC-Reproduce stands on excellent open-source work — thanks to their autho
 
 - [LeRobot](https://github.com/huggingface/lerobot) — dataset format and utilities.
 
-Contact **[Yihan Zeng](https://hatty-z.github.io/homepage/)** if you have questions or suggestions.
+Contact [Yihan Zeng](https://hatty-z.github.io/YihanZeng/) if you have questions or suggestions.
 
 ## License
 
