@@ -25,21 +25,31 @@ standard dataset, fine-tune a VLA policy, and run it on the real arms.
 
 ## Install
 
-Clone the repository:
+Clone the repository. The submodules are **required** — `i2rt` and `openpi-client` are
+declared as path dependencies, so `uv sync` fails if `third_party/` is empty. All submodule
+remotes are SSH, so you need a GitHub SSH key set up:
 ```bash
 git clone --recurse-submodules git@github.com:i2rt-robotics/yam-abc-reproduce.git
+# already cloned without submodules?
+git submodule update --init --recursive
 ```
 
 Install — for the GUI, collection, review, and connecting to a remote policy server:
 ```bash
 cd YAM-ABC-Reproduce
-uv venv --python 3.12 .venv && source .venv/bin/activate
-# YAM-ABC-Reproduce
-uv pip install -e ".[gui,camera,lerobot,deploy,dev]"                 # + [realsense] for RealSense cameras
-uv pip install -e third_party/policy/openpi/packages/openpi-client
-# i2rt
-uv pip install -e third_party/i2rt --no-build-isolation
+sudo apt install build-essential python3-dev ffmpeg   # i2rt builds ruckig from source; ffmpeg for Review video
+uv sync --all-extras
 sudo bash scripts/setup_can_sudoers.sh   # bring CAN up without a sudo prompt at runtime
+```
+
+`uv sync` creates `.venv` (Python 3.12, pinned by `.python-version`), installs everything
+from `uv.lock` — including `i2rt` and `openpi-client` from `third_party/` — and installs this
+package editable so the `yam-abc-*` commands work. There is no `uv pip install` step.
+
+On a robot host that only teleoperates and talks to a remote policy server, you can skip the
+training/conversion dependencies (torch, lerobot) and the dev tools:
+```bash
+uv sync --extra robot --extra deploy --extra camera --extra gui --no-default-groups
 ```
 
 ## Hardware Setup
@@ -48,7 +58,7 @@ Hardware wiring (CAN buses, udev names, station/camera config, leader calibratio
 
 ## Quickstart
 
-All `yam_abc_reproduce-*` commands assume the repo venv is active — `cd YAM-ABC-Reproduce && source .venv/bin/activate` first.
+All `yam_abc_reproduce-*` commands assume the repo venv is active — `cd YAM-ABC-Reproduce && source .venv/bin/activate` first. Or skip activation and prefix with `uv run` (e.g. `uv run yam-abc-gui`).
 
 ```bash
 yam-abc-gui          # http://localhost:8042
@@ -103,16 +113,23 @@ any deploy process immediately. Keep a hardware e-stop within reach, and start e
 rollout with the arms in a safe pose. See the safety notes in each guide.
 
 ## Common Issues
-1. i2rt needs system build tools + ffmpeg (the
-Review tab transcodes episode video with it; without ffmpeg previews are silently black),
-and ruckig has no prebuilt wheel — install the build backend first, then build i2rt without
-isolation, and enable CAN:
+1. i2rt pulls in `ruckig`, which ships no prebuilt wheel and compiles C++ at install time, so
+`uv sync` needs system build tools. ffmpeg is separate — the Review tab transcodes episode
+video with it, and without ffmpeg previews are silently black. `linux-headers` is for the CAN
+driver, not the build:
 ```bash
 sudo apt install build-essential python3-dev linux-headers-$(uname -r) ffmpeg
-uv pip install "scikit-build-core<0.10" nanobind cmake ninja setuptools
-uv pip install -e third_party/i2rt --no-build-isolation
+uv sync --all-extras
 sudo bash scripts/setup_can_sudoers.sh   # bring CAN up without a sudo prompt at runtime
 ```
+The ruckig build also needs `scikit-build-core<0.10` (newer versions reject its deprecated
+`cmake.targets`). That is pinned declaratively via `[tool.uv] build-constraint-dependencies`
+in `pyproject.toml`, so there is nothing to install by hand — `--no-build-isolation` is no
+longer needed.
+
+2. `uv sync` fails with a missing `third_party/...` path — the submodules aren't checked out.
+uv validates every path dependency on each sync, even when the extra using it isn't selected.
+Run `git submodule update --init --recursive`.
 
 ## Acknowledgements
 

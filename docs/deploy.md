@@ -76,13 +76,16 @@ For a 2-arm YAM: `[left joints(6), left gripper(1), right joints(6), right gripp
 
 ## 1. GPU box — start the server
 
-Each server runs in its backend's submodule venv, installing the lightweight
-`openpi-client` for the wire protocol.
+Each server runs in its backend's submodule venv (created once with `uv sync` inside the
+submodule — see [training.md](training.md)) and needs the lightweight `openpi-client` for the
+wire protocol. openpi depends on it as a workspace member, so its `uv sync` already covers it.
+molmoact2 and abc are separate upstream forks that don't declare it, so they pick it up via
+`PYTHONPATH` instead of a second resolve — the same mechanism the GUI uses
+(`yam_abc_reproduce/gui/builders.py:25-27`).
 
 **openpi (π<sub>0</sub> / π<sub>0.5</sub>):**
 ```bash
-cd third_party/policy/openpi                     # its .venv
-uv pip install websockets && uv pip install -e packages/openpi-client
+cd third_party/policy/openpi                     # its .venv, created by `uv sync` (docs/training.md)
 uv run python ../../../yam_abc_reproduce/deploy/servers/openpi_server.py \
     --config pi0_yam_lora \
     --checkpoint checkpoints/<config>/<exp>/<step> \
@@ -99,30 +102,31 @@ uv run python ../../../yam_abc_reproduce/deploy/servers/openpi_server.py \
 **MolmoAct2:**
 ```bash
 cd third_party/policy/molmoact2                  # its .venv
-uv pip install websockets && uv pip install -e ../openpi/packages/openpi-client
-uv run python ../../../yam_abc_reproduce/deploy/servers/molmoact_server.py --port 8202
+PYTHONPATH=$PWD/../openpi/packages/openpi-client/src \
+    uv run python ../../../yam_abc_reproduce/deploy/servers/molmoact_server.py --port 8202
 ```
 
 **ABC:**
 ```bash
 cd third_party/policy/abc                        # its .venv
-uv pip install websockets opencv-python-headless && uv pip install -e ../openpi/packages/openpi-client
-uv run python ../../../yam_abc_reproduce/deploy/servers/abc_server.py \
+PYTHONPATH=$PWD/../openpi/packages/openpi-client/src \
+    uv run python ../../../yam_abc_reproduce/deploy/servers/abc_server.py \
     --checkpoint /path/to/ckpt.pt --prompt "put the bottle in the bin" --port 8300
 ```
 
 ## 2. Robot host — run the rollout
 
 Commands run from the repo root with the venv active
-(`cd YAM-ABC-Reproduce && source .venv/bin/activate`). Install the client side once **before
-launching the GUI**:
+(`cd YAM-ABC-Reproduce && source .venv/bin/activate`). The client side — `websockets`,
+`msgpack`, and the `openpi-client` msgpack wire client from the openpi submodule — comes
+from the `deploy` extra, so it is already installed if you ran `uv sync --all-extras`.
+Otherwise:
 
 ```bash
-uv pip install -e ".[deploy]"
-uv pip install -e third_party/policy/openpi/packages/openpi-client   # msgpack wire client
+uv sync --extra deploy
 ```
 
-Install these *before* `yam-abc-gui` — a package added while the GUI is already running
+Sync *before* starting `yam-abc-gui` — a package added while the GUI is already running
 isn't importable until you restart it, so a running GUI will fail with
 `ModuleNotFoundError: openpi_client`.
 

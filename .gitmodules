@@ -1,6 +1,6 @@
 [submodule "third_party/i2rt"]
 	path = third_party/i2rt
-	url = https://github.com/i2rt-robotics/i2rt.git
+	url = git@github.com:i2rt-robotics/i2rt.git
 [submodule "third_party/policy/openpi"]
 	path = third_party/policy/openpi
 	url = git@github.com:Hatty-z/openpi.git

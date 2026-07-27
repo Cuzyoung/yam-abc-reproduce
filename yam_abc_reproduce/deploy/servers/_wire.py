@@ -14,9 +14,10 @@ NOT want that dependency, so this reimplements the same handshake with the sync
 websockets server and only ``openpi_client.msgpack_numpy`` for encoding -- which
 guarantees wire compatibility because both ends use the same packer.
 
-Dependencies (install in the backend's venv):
-    pip install websockets
-    pip install -e third_party/policy/openpi/packages/openpi-client   # for msgpack_numpy
+Dependencies, in the backend's own venv (created by `uv sync` inside that submodule):
+``websockets``, plus ``openpi_client.msgpack_numpy``. openpi depends on openpi-client as a
+workspace member so its own sync provides it; molmoact2/abc get it via
+``PYTHONPATH=third_party/policy/openpi/packages/openpi-client/src`` -- see docs/deploy.md.
 """
 
 from __future__ import annotations
