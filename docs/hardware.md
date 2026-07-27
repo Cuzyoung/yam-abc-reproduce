@@ -29,6 +29,10 @@ If an arm is unresponsive, use **Reset CAN** in the GUI (or re-run the `ip link`
 
 ### Naming the adapters (udev)
 
+> Fastest path: `python scripts/setup_can_udev.py` walks you through the
+> unplug/replug identification and writes `/etc/udev/rules.d/90-can.rules`
+> for you. The steps below are the manual equivalent.
+
 Those stable names (`can_left`, `can_lead_l`, …) come from **udev rules** that map each
 USB-CAN adapter's serial to a fixed interface name — otherwise Linux assigns `can0/can1/…`
 in plug order, which changes between boots. Set this up once (see i2rt's CAN setup guide

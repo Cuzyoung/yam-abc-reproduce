@@ -42,6 +42,13 @@ uv pip install -e third_party/i2rt --no-build-isolation
 sudo bash scripts/setup_can_sudoers.sh   # bring CAN up without a sudo prompt at runtime
 ```
 
+Optional — use the `yam-abc-*` commands without activating the venv:
+
+```bash
+bash scripts/install_cli_symlinks.sh   # symlinks them into /usr/local/bin (sudo once)
+```
+
+
 ## Hardware Setup
 Hardware wiring (CAN buses, udev names, station/camera config, leader calibration) is in
 **[docs/hardware.md](docs/hardware.md)**.

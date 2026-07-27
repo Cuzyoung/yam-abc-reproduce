@@ -203,8 +203,8 @@
         <input id="dp-save" placeholder="data/rollouts/&lt;name&gt;" value="data/rollouts/pi0" size="24" /></label>
       <label class="fld"><span>home pose (optional)</span>
         <input id="dp-home" placeholder="14 comma-separated joints" size="38" /></label>
-      <label class="fld" title="Safety: cap each arm joint to this many rad per control step (truncate + warn). 0 disables."><span>clamp rad/step</span>
-        <input id="dp-clamp" type="number" step="0.01" min="0" value="0.05" style="width:5em" /></label>
+      <label class="fld" title="Safety: cap each arm joint to this speed in rad/s (truncate + warn). Control-rate invariant. 0 disables."><span>clamp rad/s</span>
+        <input id="dp-clamp" type="number" step="0.1" min="0" value="1.5" style="width:5em" /></label>
     </div>
     </section>
     <div class="hint">Same machine: Start Server → wait for "serving" in the log → Load &amp; Run (host 127.0.0.1). Remote GPU box: start the server there, set host to its IP → Load &amp; Run.</div>

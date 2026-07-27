@@ -626,7 +626,7 @@ $("btn-deploy").onclick = async () => {
     save_root: $("dp-save").value,
     home_pose: home && home.length ? home : null,
     rtc: $("dp-rtc").checked,
-    max_joint_step: Number($("dp-clamp").value) || 0,
+    max_joint_speed: Number($("dp-clamp").value) || 0,
   });
   // FastAPI returns {detail: "..."} on error (400); surface it instead of failing silently.
   if (r.detail) {

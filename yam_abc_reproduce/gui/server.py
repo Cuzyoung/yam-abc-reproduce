@@ -825,7 +825,7 @@ def create_app(
                 rtc=body.rtc, rtc_prefix_length=body.rtc_prefix_length,
                 rtc_action_horizon=body.rtc_action_horizon,
                 rtc_lead_steps=body.rtc_lead_steps,
-                max_joint_step=body.max_joint_step,
+                max_joint_speed=body.max_joint_speed,
             )
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=400, detail=f"{type(e).__name__}: {e}")

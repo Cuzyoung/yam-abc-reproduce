@@ -34,7 +34,7 @@ class DeployLoop:
         client: PolicyClient,
         prompt: str,
         control_hz: float = 30.0,
-        max_joint_step: float = 0.05,
+        max_joint_speed: float = 1.5,
         on_frame: Callable[[str, CameraFrame], None] | None = None,
     ) -> None:
         self.units = units
@@ -49,10 +49,13 @@ class DeployLoop:
             for c in cameras
         ]
         self._arm_dims = [u.robot.num_dofs() for u in units]
-        # Max per-step arm-joint change (rad); <=0 disables. Gripper dims are not clamped.
-        self.max_joint_step = float(max_joint_step or 0.0)
-        self._last_clamp_warn = 0.0
         self.dt = 1.0 / control_hz if control_hz > 0 else 0.0
+        # Safety clamp, specified as a max joint SPEED (rad/s) so the limit stays
+        # the same if control_hz changes; applied per step as speed * dt.
+        # <=0 disables. Gripper dims are not clamped.
+        self.max_joint_speed = float(max_joint_speed or 0.0)
+        self.max_joint_step = self.max_joint_speed * self.dt
+        self._last_clamp_warn = 0.0
         self._running = False
         self._estopped = False
         self._thread: threading.Thread | None = None
@@ -124,7 +127,8 @@ class DeployLoop:
             now = time.time()
             if now - self._last_clamp_warn > 1.0:
                 self._last_clamp_warn = now
-                print(f"[yam-abc] action clamped to +-{step} rad/step — the policy "
+                print(f"[yam-abc] action clamped to +-{step} rad/step "
+                      f"({self.max_joint_speed} rad/s) — the policy "
                       f"commanded a large jump (likely out of distribution)", flush=True)
         return out
 
