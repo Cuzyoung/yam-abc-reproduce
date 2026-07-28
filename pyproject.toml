@@ -55,7 +55,17 @@ dev = ["pytest>=8.0", "ruff>=0.4", "httpx>=0.27", "opencv-python-headless>=4.8,<
 #
 # pi0 / pi0.5 (JAX). Editable from third_party/policy/openpi, which pulls in
 # openpi-client as its own dependency.
-openpi = ["openpi"]
+openpi = [
+    "openpi",
+    # Same hazard the molmoact2-train group guards against below, mirrored onto openpi's
+    # torch 2.7.1: torchcodec declares NO torch dependency, so nothing keeps the pair
+    # ABI-matched. The lerobot 0.5.1 that openpi pins only asks for >=0.3.0,<0.11.0, and uv
+    # takes the ceiling -- 0.10.0, built against torch 2.10 -- which then fails to load with
+    # "undefined symbol: c10::MessageLogger::stream()" (a symbol torch grew after 2.7.1).
+    # 0.4.x is the release that pairs with torch 2.7. Verified on Ubuntu 22.04 / FFmpeg 4.4:
+    # 0.10.0 cannot decode at all, 0.4.0 decodes LeRobot frames fine.
+    "torchcodec>=0.4,<0.5",
+]
 # molmoact2 *training* (third_party/policy/molmoact2/experiments, package `ai2-molmo`),
 # editable. `ai2-molmo` alone is NOT enough to run launch_scripts/train_lerobot.py -- the
 # entries below are what that entrypoint actually imports, and upstream declares only some
