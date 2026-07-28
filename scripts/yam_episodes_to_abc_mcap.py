@@ -32,7 +32,7 @@ Target (one ``episode.mcap`` per episode):
 Output layout (consumed by export_mcap.py, one root per split):
     <out>/{train,val}/<task>/episode_NNNNNN/episode.mcap
 
-Then build the ABC training cache (needs `uv sync --extra abc-policy`; run from the abc
+Then build the ABC training cache (needs `uv sync --group abc-policy`; run from the abc
 submodule so its abc_minimal/ package is importable, using this repo's venv):
     cd third_party/policy/abc
     ../../../.venv/bin/python export_mcap.py <out>/train  <ABC_CACHE>/train_real 4

@@ -1,6 +1,6 @@
 """openpi (pi0 / pi0.5) policy server on the YAM-ABC-Reproduce wire protocol.
 
-Needs the `openpi` extra (uv sync --extra openpi). This is the target for the model you trained on
+Needs the `openpi` group (uv sync --extra deploy --group openpi). This is the target for the model you trained on
 YAM-ABC-Reproduce-collected data. It loads your trained checkpoint via openpi's own
 ``create_trained_policy`` and serves it with openpi's native
 ``WebsocketPolicyServer`` -- which already speaks the exact wire protocol the

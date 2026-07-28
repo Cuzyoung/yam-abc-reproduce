@@ -185,7 +185,7 @@ def check_cameras(repo_root: Path, cameras_config: str | None) -> list[Finding]:
         import pyrealsense2 as rs  # type: ignore
     except ImportError:
         return [Finding("cameras", SKIP, "pyrealsense2 not installed",
-                        'uv pip install -e ".[realsense]"')]
+                        "uv sync --extra camera")]
     present = {d.get_info(rs.camera_info.serial_number) for d in rs.context().query_devices()}
     out = []
     for serial, name in expected.items():
@@ -249,19 +249,18 @@ def check_system(repo_root: Path, expected_ch: dict[str, str]) -> list[Finding]:
     else:
         out.append(Finding("sys.udev", PASS, "udev rules present" if rules.exists()
                            else "no named channels required"))
-    # Backends install into this repo's venv as extras (there are no per-submodule venvs),
-    # so probe site-packages for a distribution only that extra brings in -- the same
-    # markers gui/builders.py preflights with. At most one can be present: the extras pin
+    # Backends install into this repo's venv as dependency-groups (there are no per-submodule
+    # venvs), so probe site-packages for a distribution only that group brings in -- the same
+    # markers gui/builders.py preflights with. At most one can be present: the groups pin
     # incompatible torch/jax builds and are declared as conflicts in pyproject.toml.
-    for backend, extra, marker in (("openpi", "openpi", "openpi-"),
+    for backend, group, marker in (("openpi", "openpi", "openpi-"),
                                    ("abc", "abc-policy", "warp_lang-"),
                                    ("molmoact2", "molmoact2-train", "ai2_molmo-")):
         found = any((repo_root / ".venv").glob(f"lib/python*/site-packages/{marker}*.dist-info"))
         out.append(Finding(f"sys.backend.{backend}", PASS, "installed") if found else
                    Finding(f"sys.backend.{backend}", WARN, "not installed "
                            "(fine if you don't train/serve this backend here)",
-                           f"see docs/training.md — uv sync --extra {extra}, keeping the "
-                           "extras you already have"))
+                           f"see docs/training.md — uv sync --all-extras --group {group}"))
     return out
 
 

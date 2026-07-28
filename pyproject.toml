@@ -25,8 +25,11 @@ dependencies = [
 # both ship the same `cv2` module, so declaring the GUI build here installs two
 # providers of one import and lets install order decide which wins. No first-party
 # code uses cv2's GUI API (imshow/waitKey) -- frames are streamed via imencode.
-camera = ["opencv-python-headless>=4.8,<5", "pyudev>=0.24"]
-realsense = ["pyrealsense2>=2.54"]
+# pyrealsense2 lives here rather than in an extra of its own: RealSense is the default
+# camera type, every import of it is lazy (camera/discovery.py, camera/realsense.py,
+# doctor.py), and it is one wheel with cp312 builds for x86_64/aarch64/win_amd64 -- so a
+# separate extra bought nothing but a second flag to remember.
+camera = ["opencv-python-headless>=4.8,<5", "pyudev>=0.24", "pyrealsense2>=2.54"]
 gui = ["fastapi>=0.110", "uvicorn[standard]>=0.27", "pydantic>=2.6", "websockets>=12", "opencv-python-headless>=4.8,<5"]
 lerobot = ["lerobot[dataset]>=0.5"]     # LeRobot dataset v3.0 (pi / molmoact2 consume this)
 abc = ["mcap>=1.4", "protobuf>=5", "mcap-protobuf-support>=0.5", "av>=12"]  # ABC release-mcap writer (data format only, not the policy -- see abc-policy)
@@ -36,11 +39,19 @@ convert = ["lerobot[dataset]>=0.5", "mcap>=1.4", "protobuf>=5", "mcap-protobuf-s
 # unrelated package on PyPI -- [tool.uv.sources] is what pins it to the submodule.
 deploy = ["websockets>=12", "msgpack>=1.0", "openpi-client"]
 
-# --- Policy backends: one extra per third_party submodule ---------------------------
+[dependency-groups]
+dev = ["pytest>=8.0", "ruff>=0.4", "httpx>=0.27", "opencv-python-headless>=4.8,<5"]
+
+# --- Policy backends: one dependency-group per third_party submodule ----------------
 # Each installs a backend's full train/serve stack into *this* venv, so you no longer
 # need `cd third_party/... && uv sync`. They pin incompatible torch/jax builds and are
-# therefore mutually exclusive -- see [tool.uv] conflicts below. Sync exactly one:
-#   uv sync --extra openpi | --extra molmoact2-train | --extra molmoact2 | --extra abc-policy
+# therefore mutually exclusive -- see [tool.uv] conflicts below.
+#
+# They are groups, not extras, precisely because of that. Extras are things you combine;
+# keeping the backends out of that namespace is what lets `uv sync --all-extras` stay
+# meaningful -- it means "every feature, no policy backend". Add exactly one:
+#   uv sync --all-extras --group openpi | --group molmoact2-train | --group abc-policy
+#   uv sync --all-extras --no-extra lerobot --no-extra convert --group molmoact2
 #
 # pi0 / pi0.5 (JAX). Editable from third_party/policy/openpi, which pulls in
 # openpi-client as its own dependency.
@@ -116,9 +127,6 @@ abc-policy = [
     "wandb",
 ]
 
-[dependency-groups]
-dev = ["pytest>=8.0", "ruff>=0.4", "httpx>=0.27", "opencv-python-headless>=4.8,<5"]
-
 [tool.uv.sources]
 # Editable installs straight out of the submodules -- no `uv sync` inside third_party/.
 # uv validates every path below on each sync, even for extras you did not select, so all
@@ -127,15 +135,15 @@ i2rt = { path = "third_party/i2rt", editable = true }
 openpi = { path = "third_party/policy/openpi", editable = true }
 openpi-client = { path = "third_party/policy/openpi/packages/openpi-client", editable = true }
 ai2-molmo = { path = "third_party/policy/molmoact2/experiments", editable = true }
-# CUDA wheel indexes, scoped to the extra that asks for them: torch==2.11.0+cu128 and
+# CUDA wheel indexes, scoped to the group that asks for them: torch==2.11.0+cu128 and
 # torchcodec==0.11.0+cpu exist only on the PyTorch indexes, and molmoact2 wants a
-# cu121 build. Unscoped, these would drag every other extra onto the same index.
+# cu121 build. Unscoped, these would drag every other resolution onto the same index.
 torch = [
-    { index = "pytorch-cu128", extra = "abc-policy" },
-    { index = "pytorch-cu121", extra = "molmoact2" },
+    { index = "pytorch-cu128", group = "abc-policy" },
+    { index = "pytorch-cu121", group = "molmoact2" },
 ]
-torchvision = [{ index = "pytorch-cu121", extra = "molmoact2" }]
-torchcodec = [{ index = "pytorch-cpu", extra = "abc-policy" }]
+torchvision = [{ index = "pytorch-cu121", group = "molmoact2" }]
+torchcodec = [{ index = "pytorch-cpu", group = "abc-policy" }]
 
 [[tool.uv.index]]
 name = "pytorch-cu128"
@@ -179,18 +187,19 @@ override-dependencies = [
 # 2.11.0+cu128 (abc) vs 2.5.1+cu121 (molmoact2 server) vs 2.11.0 on the CUDA 13 runtime
 # (molmoact2 training), and transformers 4.57.x vs 5.x -- so no single environment can hold
 # two of them. Declaring the conflicts lets one lockfile carry a separate resolution per
-# backend. Consequence: `uv sync --all-extras` is no longer valid; select one backend at a
-# time, and remember `uv sync` PRUNES every extra you leave off the command line.
+# backend. Because they are groups, `uv sync --all-extras` stays valid and simply installs
+# no backend; add at most one `--group`. Remember `uv sync` PRUNES everything you leave off
+# the command line, the group included.
 conflicts = [
     [
-        { extra = "openpi" },
-        { extra = "molmoact2" },
-        { extra = "molmoact2-train" },
-        { extra = "abc-policy" },
+        { group = "openpi" },
+        { group = "molmoact2" },
+        { group = "molmoact2-train" },
+        { group = "abc-policy" },
     ],
     # molmoact2's torchvision==0.20.1 predates the >=0.21 that every lerobot >=0.5 wants.
-    [{ extra = "molmoact2" }, { extra = "lerobot" }],
-    [{ extra = "molmoact2" }, { extra = "convert" }],
+    [{ group = "molmoact2" }, { extra = "lerobot" }],
+    [{ group = "molmoact2" }, { extra = "convert" }],
 ]
 
 [project.scripts]

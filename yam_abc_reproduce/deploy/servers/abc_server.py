@@ -1,6 +1,6 @@
 """ABC (DiT) policy server on the YAM-ABC-Reproduce wire protocol.
 
-Needs the `abc-policy` extra (uv sync --extra abc-policy). Loads ``SimPolicy``
+Needs the `abc-policy` group (uv sync --extra deploy --group abc-policy). Loads ``SimPolicy``
 (abc_minimal) from a checkpoint and serves it over the YAM-ABC-Reproduce websocket
 protocol.
 
@@ -19,7 +19,7 @@ Response: {"actions": (chunk_length, action_dim) float32}, e.g. (30, 14).
 Run (cd third_party/policy/abc so abc_minimal is importable; python from the repo's .venv):
     python <yam_abc_reproduce>/yam_abc_reproduce/deploy/servers/abc_server.py \
         --checkpoint /path/to/ckpt.pt --prompt "put the bottle in the bin" --port 8300
-Extra deps: `websockets` + openpi-client (msgpack_numpy) -- the `abc-policy` extra has
+Extra deps: `websockets` + openpi-client (msgpack_numpy) -- the `abc-policy` group has
 neither, so add `--extra deploy` or put openpi-client on PYTHONPATH (see docs/deploy.md).
 """
 

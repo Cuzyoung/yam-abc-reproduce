@@ -76,10 +76,10 @@ For a 2-arm YAM: `[left joints(6), left gripper(1), right joints(6), right gripp
 
 ## 1. GPU box — start the server
 
-Each server runs from the repo's own venv with that backend's extra installed
-(`uv sync --extra openpi | --extra molmoact2-train | --extra abc-policy` — see
+Each server runs from the repo's own venv with that backend's dependency-group installed
+(`uv sync --extra deploy --group openpi | --group molmoact2-train | --group abc-policy` — see
 [training.md](training.md)), and needs the lightweight `openpi-client` for the wire protocol.
-openpi depends on it directly, so `--extra openpi` already covers it. molmoact2 and abc are
+openpi depends on it directly, so `--group openpi` already covers it. molmoact2 and abc are
 separate upstream forks that don't declare it, so add `--extra deploy` or pick it up via
 `PYTHONPATH` — the latter is what the GUI does
 (`yam_abc_reproduce/gui/builders.py:27-29`). Each command below `cd`s into its submodule,
@@ -105,14 +105,14 @@ cd third_party/policy/openpi                     # sources; the venv is the repo
 
 **MolmoAct2:**
 ```bash
-cd third_party/policy/molmoact2                  # sources; served from --extra molmoact2-train
+cd third_party/policy/molmoact2                  # sources; served from --group molmoact2-train
 PYTHONPATH=$PWD/../openpi/packages/openpi-client/src \
     ../../../.venv/bin/python ../../../yam_abc_reproduce/deploy/servers/molmoact_server.py --port 8202
 ```
 
 **ABC:**
 ```bash
-cd third_party/policy/abc                        # sources; served from --extra abc-policy
+cd third_party/policy/abc                        # sources; served from --group abc-policy
 PYTHONPATH=$PWD:$PWD/../openpi/packages/openpi-client/src \
     ../../../.venv/bin/python ../../../yam_abc_reproduce/deploy/servers/abc_server.py \
     --checkpoint /path/to/ckpt.pt --prompt "put the bottle in the bin" --port 8300

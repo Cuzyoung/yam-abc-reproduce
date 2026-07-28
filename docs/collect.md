@@ -4,7 +4,13 @@ Teleoperate the arms to record demonstration episodes, then sanity-check them be
 training. Assumes the station is up — see [hardware.md](hardware.md); run everything from
 the repo root with the venv active. Next step: [training.md](training.md).
 
+Collect and Review need the `camera` and `gui` extras (plus system `ffmpeg`, which the Review
+tab shells out to for video previews). Add `--extra convert` if you'll also build LeRobot/ABC
+datasets here — see [What to sync for what](../README.md#extras-table):
+
 ```bash
+sudo apt install ffmpeg
+uv sync --extra camera --extra gui
 yam-abc-gui          # http://localhost:8042 ; the Collect tab opens by default
 ```
 

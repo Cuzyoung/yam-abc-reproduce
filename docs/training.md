@@ -31,23 +31,26 @@ yam-abc-viz --repo-id <name> --root ./lerobot_ds --episode-index 0
 ## 2. Train (Train tab → Train policy)
 
 **One-time: install the backend.** A fresh YAM-ABC-Reproduce venv has no jax/torch, so add the
-backend(s) you'll use. Each is an extra of the repo's own `pyproject.toml`, installed from the
-submodule checkout — there is nothing to sync inside `third_party/`:
+backend you'll use. Each is a **dependency-group** of the repo's own `pyproject.toml`,
+installed from the submodule checkout — there is nothing to sync inside `third_party/`:
 
 ```bash
-uv sync --extra openpi          --extra gui --extra camera --extra convert --extra deploy
-uv sync --extra molmoact2-train --extra gui --extra camera --extra convert --extra deploy
-uv sync --extra abc-policy      --extra gui --extra camera --extra convert --extra deploy
+uv sync --all-extras --group openpi
+uv sync --all-extras --group molmoact2-train
+uv sync --all-extras --group abc-policy
 ```
 
 Two rules make those command lines look the way they do:
 
-- **`uv sync` prunes.** It makes the venv match *exactly* the extras you list, so any extra
-  you leave off is uninstalled. Sync a backend on its own and you lose `fastapi`/`uvicorn`
-  and the GUI stops booting. Always repeat the extras you still want.
-- **One backend at a time.** The three pin incompatible torch/jax builds, are declared as
-  conflicts in `pyproject.toml`, and cannot share one venv — `--all-extras` is rejected, and
-  each of the lines above *replaces* the previously installed backend.
+- **`uv sync` prunes.** It makes the venv match *exactly* what you list, so anything left off
+  is uninstalled. Sync a backend on its own and you lose `fastapi`/`uvicorn` and the GUI stops
+  booting — `--all-extras` is the one flag that keeps every extra, but the `--group` still has
+  to be repeated each time. (On a GPU box with no cameras or GUI, narrow it to
+  `uv sync --extra deploy --group <backend>`; the servers need `deploy`'s `openpi-client`.)
+- **One backend at a time.** They pin incompatible torch/jax builds and are declared as
+  conflicts in `pyproject.toml`, so uv rejects two `--group`s and each line above *replaces*
+  the previously installed backend. Modelling them as groups rather than extras is what keeps
+  `uv sync --all-extras` meaningful: it installs every feature and no backend.
 
 The GUI launches every trainer and policy server from this one venv (`gui/builders.py`), so
 serving two backends at once means two machines (or two checkouts). If the backend isn't
@@ -60,7 +63,7 @@ Two consequences of sharing one venv:
   coexist with the `lerobot==0.5.1` openpi pins. This affects only lerobot's own Rerun-based
   dataset viewer, not training or serving.
 - openpi depends on `opencv-python` while `camera`/`gui` use `opencv-python-headless`. Both
-  ship the same `cv2` module, so `--extra openpi` together with either one puts two providers
+  ship the same `cv2` module, so `--group openpi` together with either extra puts two providers
   of one import in the venv and install order decides which wins. If `import cv2` starts
   failing in an openpi env, reinstall one of them
   (`uv sync ... --reinstall-package opencv-python-headless`), or keep openpi on a box that
@@ -120,8 +123,8 @@ loads norm-stats under `assets/yam` regardless of the dataset name.
 
 ### molmoact2
 
-Needs the `molmoact2-train` extra — its torch carries sm_120 kernels (CUDA ≥ 12.8), unlike
-the `molmoact2` extra, which mirrors the submodule root's cu121 server env and so cannot run
+Needs the `molmoact2-train` group — its torch carries sm_120 kernels (CUDA ≥ 12.8), unlike
+the `molmoact2` group, which mirrors the submodule root's cu121 server env and so cannot run
 on an RTX 5090 at all. On a single 32 GB card only
 `action_expert_only` (frozen VLM, ~8 GB peak) fits comfortably; `lora`/`fft` need more
 VRAM. `base checkpoint` is a local HF-format dir (or `allenai/MolmoAct2-BimanualYAM`).
@@ -139,7 +142,7 @@ Build that cache before training:
 # 1. Convert recorded episodes -> ABC release MCAP (per-episode episode.mcap).
 #    Lay them out as  <root>/<task>/episode_*/episode.mcap , split into train/ and val/.
 
-# 2. Build the training cache (needs --extra abc-policy; run from the abc submodule so
+# 2. Build the training cache (needs --group abc-policy; run from the abc submodule so
 #    its abc_minimal/ package is importable, using this repo's venv):
 cd third_party/policy/abc
 ../../../.venv/bin/python export_mcap.py <root>/train  ../../../data/abc_cache/train_real 4

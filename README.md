@@ -42,11 +42,11 @@ git submodule update --init --recursive
 > inside the MolmoAct2/YAM fork (missing URL in its .gitmodules — an upstream
 > bug). It is harmless: everything this repo needs is checked out.
 
-Install — for the GUI, collection, review, and connecting to a remote policy server:
+Install — everything except a policy backend:
 ```bash
 cd YAM-ABC-Reproduce
 sudo apt install build-essential python3-dev ffmpeg   # i2rt builds ruckig from source; ffmpeg for Review video
-uv sync --extra camera --extra realsense --extra gui --extra convert --extra deploy
+uv sync --all-extras
 sudo bash scripts/setup_can_sudoers.sh   # bring CAN up without a sudo prompt at runtime
 ```
 
@@ -55,27 +55,40 @@ from `uv.lock` — including `i2rt` from `third_party/`, which is a base depende
 always installed — and installs this package editable so the `yam-abc-*` commands work.
 There is no `uv pip install` step.
 
-> `uv sync --all-extras` is **not** valid here. The policy-backend extras (`openpi`,
-> `molmoact2`, `molmoact2-train`, `abc-policy`) pin mutually incompatible torch/jax builds
-> and are declared as conflicts, so uv refuses to select more than one. List the extras you
-> want, or pass `--all-extras` with `--no-extra` for each backend.
+<a id="extras-table"></a>
+### What to sync for what
 
-On a robot host that only teleoperates and talks to a remote policy server, you can skip the
-conversion dependencies (torch, lerobot) and the dev tools:
-```bash
-uv sync --extra deploy --extra camera --extra gui --no-default-groups
-```
+Optional features are **extras** and always combine. The four policy backends are
+**dependency-groups** and are mutually exclusive — pick at most one with `--group`.
 
-Training or serving a policy adds **one** backend extra — see
-[docs/training.md](docs/training.md). `uv sync` makes the venv match exactly what you list, so
-**repeat the extras you already have** or they get uninstalled:
-```bash
-uv sync --extra openpi          --extra gui --extra camera --extra convert --extra deploy
-uv sync --extra molmoact2-train --extra gui --extra camera --extra convert --extra deploy
-uv sync --extra abc-policy      --extra gui --extra camera --extra convert --extra deploy
-```
-Only one backend at a time — see the conflicts note above. On a GPU box with no cameras or
-GUI, drop those extras and keep `deploy` (the servers need its `openpi-client`).
+| Use case | Command |
+|---|---|
+| Collect & Review (station) | `uv sync --extra camera --extra gui` |
+| …plus converting episodes to LeRobot/ABC | `uv sync --extra camera --extra gui --extra convert` |
+| Train, via the GUI (GPU box) | `uv sync --extra gui --extra convert --group <backend>` |
+| Deploy — robot host (client only) | `uv sync --extra camera --extra gui --extra deploy` |
+| Deploy — policy server (GPU box) | `uv sync --extra deploy --group <backend>` |
+| One box that does everything | `uv sync --all-extras --group <backend>` |
+
+`<backend>` is exactly one of `openpi` (π<sub>0</sub>/π<sub>0.5</sub>), `molmoact2-train`, or
+`abc-policy` — see [docs/training.md](docs/training.md). The standalone MolmoAct2 *inference
+server* is `molmoact2`, and it additionally collides with `lerobot`/`convert`
+(`torchvision==0.20.1` vs `>=0.21`), so it needs
+`uv sync --all-extras --no-extra lerobot --no-extra convert --group molmoact2`.
+
+Three things worth knowing:
+
+- **`uv sync` prunes.** The venv is made to match *exactly* what you list, so anything left
+  off the command line is uninstalled — the `--group` included. `--all-extras` covers the
+  extras half in one flag; the backend still has to be repeated each time.
+- **Review needs system `ffmpeg`, not the `convert` extra.** The Review tab shells out to
+  `ffmpeg` to transcode episode video; without it previews are silently black. `convert` is
+  only for building LeRobot/ABC datasets.
+- **`--no-default-groups`** drops the `dev` tools. On a robot host that only teleoperates and
+  talks to a remote policy server, that plus the client extras is the lean install:
+  ```bash
+  uv sync --extra camera --extra gui --extra deploy --no-default-groups
+  ```
 
 Sanity-check a station (read-only; safe during teleop):
 
@@ -157,7 +170,7 @@ video with it, and without ffmpeg previews are silently black. `linux-headers` i
 driver, not the build:
 ```bash
 sudo apt install build-essential python3-dev linux-headers-$(uname -r) ffmpeg
-uv sync --extra camera --extra realsense --extra gui --extra convert --extra deploy
+uv sync --all-extras
 sudo bash scripts/setup_can_sudoers.sh   # bring CAN up without a sudo prompt at runtime
 ```
 The ruckig build also needs `scikit-build-core<0.10` (newer versions reject its deprecated
@@ -167,13 +180,14 @@ Only if you install i2rt with plain pip from somewhere else do you still need th
 dance (`pip install "scikit-build-core<0.10"` first, then `--no-build-isolation`).
 
 2. `uv sync` fails with a missing `third_party/...` path — the submodules aren't checked out.
-uv validates every path dependency on each sync, even when the extra using it isn't selected,
-and there are four (`i2rt`, `policy/openpi`, `policy/openpi/packages/openpi-client`,
+uv validates every path dependency on each sync, even when the extra or group using it isn't
+selected, and there are four (`i2rt`, `policy/openpi`, `policy/openpi/packages/openpi-client`,
 `policy/molmoact2/experiments`). Run `git submodule update --init --recursive`.
 
-3. `error: Extras ... are incompatible with the declared conflicts` — you selected more than
-one policy backend (or used `--all-extras`). Sync one backend at a time; see the note in
-[Install](#install).
+3. `error: Groups ... are incompatible with the conflicts` — you passed more than one policy
+backend `--group`. Sync one at a time; see [What to sync for what](#extras-table). The variant
+`error: Extra 'lerobot' and group 'molmoact2' are incompatible ...` is the MolmoAct2 inference
+server colliding with LeRobot — add `--no-extra lerobot --no-extra convert`.
 
 ## Acknowledgements
 

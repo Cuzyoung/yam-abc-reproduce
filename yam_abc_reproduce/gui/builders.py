@@ -25,25 +25,21 @@ _LEROBOT_HOME = _REPO_ROOT / "data" / "lerobot"      # openpi/molmoact2 resolve 
 _ABC_CACHE = _REPO_ROOT / "data" / "abc_cache"       # abc reads its prepared cache here
 _SERVERS = _REPO_ROOT / "yam_abc_reproduce" / "deploy" / "servers"   # per-backend server scripts
 # openpi-client (msgpack wire) ships in the `deploy` extra, which a GPU box running only
-# --extra molmoact2-train / abc-policy need not have; pull it in via PYTHONPATH instead.
+# --group molmoact2-train / abc-policy need not have; pull it in via PYTHONPATH instead.
 _OPENPI_CLIENT = _OPENPI / "packages" / "openpi-client" / "src"
 _DEPLOY_PORT = {"pi0": 8000, "pi05": 8001, "molmoact2": 8202, "abc": 8300}
 
 # Everything launches from this repo's venv -- no per-submodule venv paths. Each backend's
-# stack is an extra of our own pyproject.toml, installed editable straight out of
-# third_party/, so `uv sync --extra <backend>` is the only setup step.
+# stack is a dependency-group of our own pyproject.toml, installed editable straight out of
+# third_party/, so `uv sync --all-extras --group <backend>` is the only setup step.
 _VENV = _REPO_ROOT / ".venv"
 _PY = _VENV / "bin" / "python"
 _TORCHRUN = _VENV / "bin" / "torchrun"
-# The extra that installs each backend, and a distribution only that extra brings in --
+# The group that installs each backend, and a distribution only that group brings in --
 # checked in site-packages to preflight the venv really holds the stack, since the backends
 # are mutually exclusive and a sync for one silently uninstalls another.
-_BACKEND_EXTRA = {"pi0": "openpi", "pi05": "openpi", "molmoact2": "molmoact2-train", "abc": "abc-policy"}
+_BACKEND_GROUP = {"pi0": "openpi", "pi05": "openpi", "molmoact2": "molmoact2-train", "abc": "abc-policy"}
 _BACKEND_MARKER = {"pi0": "openpi-", "pi05": "openpi-", "molmoact2": "ai2_molmo-", "abc": "warp_lang-"}
-# Extras this GUI itself needs. They go in the remediation command below because `uv sync`
-# PRUNES every extra left off the command line -- syncing a backend on its own would
-# uninstall fastapi/uvicorn out from under the server printing the message.
-_GUI_EXTRAS = ("gui", "camera", "convert", "deploy")
 
 
 def _require_backend_venv(backend: str) -> None:
@@ -51,12 +47,12 @@ def _require_backend_venv(backend: str) -> None:
     if marker is None:
         return
     if not any(_VENV.glob(f"lib/python*/site-packages/{marker}*.dist-info")):
-        cmd = "uv sync --extra " + " --extra ".join((_BACKEND_EXTRA[backend], *_GUI_EXTRAS))
+        cmd = f"uv sync --all-extras --group {_BACKEND_GROUP[backend]}"
         raise ValueError(
             f"{backend} is not installed (no {marker}* in {_VENV}). Install it with:  {cmd}  "
-            f"— keep the other extras on that line, because `uv sync` uninstalls every extra "
-            f"you leave out, this GUI's included. The policy backends are mutually exclusive, "
-            f"so this also replaces any other backend in the venv."
+            f"— keep `--all-extras` on that line, because `uv sync` uninstalls everything you "
+            f"leave out, this GUI's own extras included. The policy backends are mutually "
+            f"exclusive, so this also replaces any other backend in the venv."
         )
 
 
@@ -218,7 +214,7 @@ def build_train_command(params: dict) -> tuple[list[str], str]:
 
 
 # --- deploy: launch the policy SERVER from this repo's venv ------------------
-# The venv holds whichever backend extra was synced (jax for openpi, an sm_120-capable
+# The venv holds whichever backend group was synced (jax for openpi, an sm_120-capable
 # torch for molmoact2/abc); each server still cd's into its submodule for its sources.
 # Non-default flags/envs below were verified end-to-end on the RTX 5090 (see
 # yam_abc_reproduce/deploy). The client runs in-session, not here.
@@ -247,7 +243,7 @@ def _train_deploy_pi05(ckpt, prompt, port, p):
 
 
 def _train_deploy_molmoact2(ckpt, prompt, port, p):
-    # Served from the molmoact2 *training* extra (molmoact2-train): its torch has sm_120
+    # Served from the molmoact2 *training* group (molmoact2-train): its torch has sm_120
     # kernels, the submodule root's torch 2.5.1+cu121 does not. ckpt = a local HF-format dir
     # (OLMo-core finetune converted via convert_molmoact2_to_hf). norm-tag auto-detected
     # from norm_stats.json.

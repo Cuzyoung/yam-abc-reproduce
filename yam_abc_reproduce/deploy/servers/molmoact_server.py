@@ -17,7 +17,7 @@ Response: {"actions": (num_steps, 14) float32}
 Run (cd third_party/policy/molmoact2 for its sources; python from the repo's .venv):
     python <yam_abc_reproduce>/yam_abc_reproduce/deploy/servers/molmoact_server.py --port 8202
 Extra deps: `websockets` and the openpi-client package (for msgpack_numpy) -- neither
-molmoact2 extra carries them, so add `--extra deploy` or use PYTHONPATH; see _wire.py.
+molmoact2 group carries them, so add `--extra deploy` or use PYTHONPATH; see _wire.py.
 """
 
 from __future__ import annotations

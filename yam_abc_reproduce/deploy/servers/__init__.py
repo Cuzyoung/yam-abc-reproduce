@@ -7,15 +7,15 @@ own backend plus a tiny shared websocket shim (``_wire``) that speaks the openpi
 protocol, so the one YAM-ABC-Reproduce client (``yam_abc_reproduce.deploy.client``) talks
 to all of them.
 
-Run each on the GPU box after `uv sync`-ing that backend's extra, cd'd into its
+Run each on the GPU box after `uv sync`-ing that backend's group, cd'd into its
 submodule (where the backend's own sources live):
 
-    # openpi (uv sync --extra openpi; cd third_party/policy/openpi)
+    # openpi (uv sync --extra deploy --group openpi; cd third_party/policy/openpi)
     python yam_abc_reproduce/deploy/servers/openpi_server.py --config <name> --checkpoint <dir> --port 8000
 
-    # molmoact (uv sync --extra molmoact2-train; cd third_party/policy/molmoact2)
+    # molmoact (uv sync --extra deploy --group molmoact2-train; cd third_party/policy/molmoact2)
     python yam_abc_reproduce/deploy/servers/molmoact_server.py --port 8202
 
-    # abc (uv sync --extra abc-policy; cd third_party/policy/abc)
+    # abc (uv sync --extra deploy --group abc-policy; cd third_party/policy/abc)
     python yam_abc_reproduce/deploy/servers/abc_server.py --checkpoint <ckpt> --prompt "..." --port 8300
 """
