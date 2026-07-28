@@ -73,6 +73,30 @@ def test_job_lifecycle(client):
     assert client.post(f"/api/jobs/{jid}/stop").json()["stopped"] is True
 
 
+def test_openpi_train_command_makes_gcsfs_proxy_aware():
+    """The openpi train command must export FSSPEC_GS as a *shell-quoted JSON dict*.
+
+    openpi pulls the pi0 base params + PaliGemma tokenizer over gs:// via gcsfs, whose
+    aiohttp session ignores http_proxy unless trust_env=True. Two ways to break this
+    silently: shell-mangled quoting, or using the FSSPEC_GS_SESSION_KWARGS spelling, which
+    fsspec passes through as a raw string instead of parsing (-> ClientSession(**str)).
+    """
+    import json
+    import subprocess
+
+    from yam_abc_reproduce.gui import builders
+
+    cmd, script = builders._train_openpi({"dataset": ""}, "pi0_yam")
+    assert "FSSPEC_GS_SESSION_KWARGS" not in script
+    # Let the real shell do the parsing, then read back what the child would see.
+    prefix = script.split(" && echo ")[0]
+    out = subprocess.run(
+        [*cmd[:2], f'{prefix} && printf %s "$FSSPEC_GS"'],
+        capture_output=True, text=True, timeout=30,
+    ).stdout
+    assert json.loads(out) == {"session_kwargs": {"trust_env": True}}
+
+
 def test_estop(client):
     client.post("/api/collect/start-teleop")
     r = client.post("/api/estop").json()

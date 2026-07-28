@@ -35,6 +35,14 @@ _DEPLOY_PORT = {"pi0": 8000, "pi05": 8001, "molmoact2": 8202, "abc": 8300}
 _VENV = _REPO_ROOT / ".venv"
 _PY = _VENV / "bin" / "python"
 _TORCHRUN = _VENV / "bin" / "torchrun"
+# Make openpi's gs:// downloads (pi0/pi05 base params, PaliGemma tokenizer) honour a proxy.
+# They go through fsspec -> gcsfs, which builds its aiohttp session with no `trust_env`, and
+# aiohttp only reads http_proxy/https_proxy when trust_env=True -- so behind a proxy they
+# dial storage.googleapis.com direct and hang instead of erroring. fsspec's FSSPEC_<PROTOCOL>
+# channel is the way in from outside the code: the single-underscore form is JSON-parsed into
+# the GCSFileSystem kwargs. Do NOT use FSSPEC_GS_SESSION_KWARGS -- that longer form is passed
+# through as a raw string, which then blows up in ClientSession(**str).
+_FSSPEC_GS_TRUST_ENV = """FSSPEC_GS='{"session_kwargs": {"trust_env": true}}'"""
 # The group that installs each backend, and a distribution only that group brings in --
 # checked in site-packages to preflight the venv really holds the stack, since the backends
 # are mutually exclusive and a sync for one silently uninstalls another.
@@ -93,8 +101,12 @@ def _train_openpi(p: dict, cfg: str) -> tuple[list[str], str]:
     # Call our venv's python outright rather than `uv run`: inside the submodule `uv run`
     # would resolve openpi's own project and build third_party/policy/openpi/.venv, which is
     # exactly the per-submodule env this repo no longer keeps.
+    # PATH does still need the venv's bin, for one thing we cannot address by absolute path:
+    # openpi's maybe_download() locates gsutil (the `openpi` group installs it) with
+    # shutil.which(), and the job only inherits whatever PATH launched the GUI.
     script = (
-        f"cd {_OPENPI} && export HF_LEROBOT_HOME={_LEROBOT_HOME} HF_HUB_OFFLINE=1 && "
+        f"cd {_OPENPI} && export HF_LEROBOT_HOME={_LEROBOT_HOME} HF_HUB_OFFLINE=1 "
+        f"{_FSSPEC_GS_TRUST_ENV} PATH={_VENV}/bin:$PATH && "
         f"echo '[yam-abc] computing norm stats for {ds} (a few min; tqdm may not stream)...' && "
         f"{_PY} scripts/compute_norm_stats.py --config-name {cfg} --repo-id {ds} --num-arms {arms} && "
         f"echo '[yam-abc] launching train.py — JAX compile + weight load first; first loss line can take 5-15 min...' && "

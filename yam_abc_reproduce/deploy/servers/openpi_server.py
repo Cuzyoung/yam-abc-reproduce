@@ -30,8 +30,17 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 
 import numpy as np
+
+# Serving still fetches the PaliGemma tokenizer from gs://big_vision, via fsspec -> gcsfs.
+# gcsfs builds its aiohttp session without `trust_env`, and aiohttp only reads
+# http_proxy/https_proxy when trust_env=True -- so behind a proxy that fetch dials
+# storage.googleapis.com direct and hangs. fsspec reads FSSPEC_GS when it is imported, which
+# happens under the `from openpi...` imports inside main(), so this has to be set at module
+# scope to land first. setdefault, so an explicit value from the caller still wins.
+os.environ.setdefault("FSSPEC_GS", '{"session_kwargs": {"trust_env": true}}')
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("yam_abc_reproduce.deploy.openpi")

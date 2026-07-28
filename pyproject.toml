@@ -65,6 +65,14 @@ openpi = [
     # 0.4.x is the release that pairs with torch 2.7. Verified on Ubuntu 22.04 / FFmpeg 4.4:
     # 0.10.0 cannot decode at all, 0.4.0 decodes LeRobot frames fine.
     "torchcodec>=0.4,<0.5",
+    # openpi's maybe_download() special-cases the gs://openpi-assets bucket (the pi0/pi05
+    # base checkpoints) and shells out to `gsutil -m cp -r`, falling back to gcsfs with a
+    # warning when gsutil is not on PATH -- the fallback is the path upstream added that
+    # comment about avoiding for this bucket's auth. Nothing else in the tree provides it,
+    # so declare it here; the venv's bin/ then satisfies shutil.which("gsutil"). Bonus:
+    # gsutil reads http_proxy/https_proxy/no_proxy itself (boto/connection.py,
+    # gslib/utils/boto_util.py:GetProxyInfo), so the checkpoint download is proxy-clean.
+    "gsutil",
 ]
 # molmoact2 *training* (third_party/policy/molmoact2/experiments, package `ai2-molmo`),
 # editable. `ai2-molmo` alone is NOT enough to run launch_scripts/train_lerobot.py -- the
