@@ -315,7 +315,7 @@ class CollectSession:
         rtc_prefix_length: int = 4,   # P: frozen prefix rows
         rtc_action_horizon: int = 15,  # H: rows streamed per chunk (= ABC execute_chunk_dim)
         rtc_lead_steps: int = 4,       # L: re-query when L rows remain (= ABC rtc_inference_lead_steps)
-        max_joint_step: float = 0.05,   # safety: max per-step arm-joint change (rad); <=0 off
+        max_joint_speed: float = 1.5,   # safety: max arm-joint speed (rad/s); <=0 off
     ) -> None:
         """Drive the followers from a policy server. Reuses the previewing cameras
         and the built robots; stops teleop sync first so only the policy commands
@@ -340,7 +340,7 @@ class CollectSession:
                                        rtc_lead_steps=rtc_lead_steps)
         self.deploy_loop = DeployLoop(
             self.units, self.workers, client, prompt=prompt, control_hz=self.cfg.control_hz,
-            max_joint_step=max_joint_step,
+            max_joint_speed=max_joint_speed,
         )
         # Move to the demos' start pose BEFORE the policy runs so the first obs is
         # in-distribution (done before recording so the homing motion isn't logged).

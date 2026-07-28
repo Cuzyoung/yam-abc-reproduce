@@ -38,6 +38,10 @@ git clone --recurse-submodules git@github.com:i2rt-robotics/yam-abc-reproduce.gi
 git submodule update --init --recursive
 ```
 
+> Note: `git clone --recurse-submodules` prints an error for a nested submodule
+> inside the MolmoAct2/YAM fork (missing URL in its .gitmodules — an upstream
+> bug). It is harmless: everything this repo needs is checked out.
+
 Install — for the GUI, collection, review, and connecting to a remote policy server:
 ```bash
 cd YAM-ABC-Reproduce
@@ -72,6 +76,18 @@ uv sync --extra abc-policy      --extra gui --extra camera --extra convert --ext
 ```
 Only one backend at a time — see the conflicts note above. On a GPU box with no cameras or
 GUI, drop those extras and keep `deploy` (the servers need its `openpi-client`).
+
+Sanity-check a station (read-only; safe during teleop):
+
+```bash
+yam-abc-doctor        # CAN naming + bus fingerprints vs config, cameras, GPU, deps
+```
+
+Optional — use the `yam-abc-*` commands without activating the venv:
+
+```bash
+bash scripts/install_cli_symlinks.sh   # symlinks them into /usr/local/bin (sudo once)
+```
 
 ## Hardware Setup
 Hardware wiring (CAN buses, udev names, station/camera config, leader calibration) is in

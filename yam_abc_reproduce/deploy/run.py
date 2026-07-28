@@ -43,8 +43,8 @@ def deploy(argv: list[str] | None = None) -> None:
     p.add_argument("--rtc-action-horizon", type=int, default=15, help="RTC: rows streamed per chunk (H)")
     p.add_argument("--rtc-lead-steps", type=int, default=4, help="RTC: re-query when L rows remain")
     p.add_argument("--ramp-seconds", type=float, default=1.0, help="ease-in to first action")
-    p.add_argument("--max-joint-step", type=float, default=0.05,
-                   help="safety: cap each arm joint to +-this many rad per control step "
+    p.add_argument("--max-joint-speed", type=float, default=1.5,
+                   help="max arm-joint speed in rad/s (safety clamp; <=0 disables)"
                         "(truncate + warn); 0 disables")
     p.add_argument(
         "--resize",
@@ -77,7 +77,7 @@ def deploy(argv: list[str] | None = None) -> None:
     print(f"connected to policy server {args.host}:{args.port}; metadata={client.metadata}")
 
     loop = DeployLoop(units, cameras, client, prompt=args.prompt, control_hz=cfg.control_hz,
-                      max_joint_step=args.max_joint_step)
+                      max_joint_speed=args.max_joint_speed)
     try:
         loop.run_for(seconds=args.seconds, ramp_seconds=args.ramp_seconds)
     except KeyboardInterrupt:

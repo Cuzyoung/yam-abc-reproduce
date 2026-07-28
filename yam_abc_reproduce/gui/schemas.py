@@ -63,6 +63,7 @@ class DeployStart(BaseModel):
     rtc_prefix_length: int = 4                # P
     rtc_action_horizon: int = 15              # H
     rtc_lead_steps: int = 4                   # L
-    # Safety: cap each arm joint to +-this many rad per control step (truncate + warn),
-    # so an OOD policy can't command a fast large jump. <=0 disables.
-    max_joint_step: float = 0.05
+    # Safety: cap each arm joint to +-this speed in rad/s (truncate + warn), so an
+    # OOD policy can't command a fast large jump. Speed-based so the limit is
+    # control_hz-invariant. <=0 disables.
+    max_joint_speed: float = 1.5
