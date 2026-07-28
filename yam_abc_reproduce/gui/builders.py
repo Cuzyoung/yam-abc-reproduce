@@ -149,21 +149,18 @@ def _train_molmoact2(p: dict) -> tuple[list[str], str]:
     #  - MOLMO_DATA_DIR is read unconditionally by olmo's data loader
     #  - WANDB_* satisfy omegaconf ${oc.env:...} interpolation even in disabled mode
     #  - expandable_segments lets the 4B model + batch 1 fit in 32 GB (peak ~31 GB)
-    # A generic single-dataset mixture ("yam_abc_reproduce_yam") reads the repo_id + action
+    # A generic single-dataset mixture ("yam_abc_yam") reads the repo_id + action
     # horizon from env, so the GUI drives the dataset without editing data_mixtures.py.
     script = (
         f"cd {exp} && "
         f"export HF_LEROBOT_HOME={_LEROBOT_HOME} MOLMO_DATA_DIR={_REPO_ROOT}/data/molmo_data "
         f"YAM_ABC_LEROBOT_REPO={ds} YAM_ABC_ACTION_HORIZON={_int(p.get('chunk_size'), 30)} "
-        # Legacy aliases: the abc/molmoact2 submodule branches still read FREEMANI_*.
-        # Drop once those branches are migrated to the YAM_ABC_* names.
-        f"FREEMANI_LEROBOT_REPO={ds} FREEMANI_ACTION_HORIZON={_int(p.get('chunk_size'), 30)} "
         f"WANDB_MODE=disabled WANDB_API_KEY= WANDB_PROJECT=yam_abc_reproduce WANDB_ENTITY=yam_abc_reproduce "
         f"PYTHONPATH={exp} PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True && "
         f"export LD_LIBRARY_PATH=\"$(ls -d {_VENV}/lib/python*/site-packages/nvidia/*/lib | tr '\\n' ':')$LD_LIBRARY_PATH\" && "
         f"mkdir -p {_REPO_ROOT}/data/molmo_data && "
         f"{_TORCHRUN} --standalone --nproc-per-node={gpus} "
-        f"launch_scripts/train_lerobot.py {ckpt} yam_abc_reproduce_yam "
+        f"launch_scripts/train_lerobot.py {ckpt} yam_abc_yam "
         f"--wandb.name={run} --wandb.project=yam_abc_reproduce --wandb.entity=yam_abc_reproduce "
         f"--save_folder=checkpoints/finetune/{run} "
         f"--max_duration={_int(p.get('steps'), 50000)} "
@@ -192,14 +189,14 @@ def _train_abc(p: dict) -> tuple[list[str], str]:
     pretrained = f" --load-pretrained --pretrained-ckpt {shlex.quote(sc)}" if sc else ""
     # abc reads its prepared cache (yam-abc-convert --to abc -> episode_*.mcap, then
     # abc's export_mcap.py -> $ABC_CACHE/{train,val}_real + norm_stats.json). The
-    # "yam_abc_reproduce" mixture preset (config.py) points at those real-only dirs; without it
+    # "yam_abc" mixture preset (config.py) points at those real-only dirs; without it
     # the default "bottles" preset also requires train_sim/val_sim and validate fails.
     # PYTHONUNBUFFERED=1 so train_loop's "step N loss ..." lines reach the GUI live.
     # Runs the venv's torchrun directly (torch==2.11.0+cu128 supports the RTX 5090 sm_120).
     script = (
         f"cd {_ABC} && export ABC_CACHE={_ABC_CACHE} PYTHONUNBUFFERED=1 && "
         f"{_TORCHRUN} --standalone --nproc-per-node={gpus} train.py "
-        f"--cache-root={_ABC_CACHE} --mixture-preset=yam_abc_reproduce "
+        f"--cache-root={_ABC_CACHE} --mixture-preset=yam_abc "
         f"--batch-size={_int(p.get('batch_per_gpu'), 90)} --train-steps={_int(p.get('steps'), 75000)} "
         f"--ckpt-every={_int(p.get('save_freq'), 5000)} --log-every={_int(p.get('log_freq'), 50)} "
         f"--optim.learning-rate={p.get('lr', '1e-4')} --model.chunk-length={_int(p.get('chunk_size'), 30)} "
