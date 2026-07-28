@@ -367,9 +367,28 @@ def create_app(
 
     # --- policy-server lifecycle helpers -----------------------------------
     def _port_probe(host: str, port: int, timeout: float = 0.6) -> bool:
+        """Is something accepting TCP on host:port?
+
+        The connection is closed *politely* -- with a real HTTP request, and only after
+        reading the reply. What is listening here is always a websockets server, and a
+        connection that hangs up before sending a request line makes it log a full
+        "opening handshake failed / did not receive a valid HTTP request" traceback. This
+        probe runs every few seconds per poller, so that buries the server's real log.
+        A well-formed request is answered instead (200 from openpi's /healthz and from
+        _wire's, else 426) and logged as one INFO line. Sending without reading the reply
+        is NOT enough -- hanging up mid-response produces the same traceback.
+        """
         import socket as _socket
         try:
-            with _socket.create_connection((host, port), timeout=timeout):
+            with _socket.create_connection((host, port), timeout=timeout) as s:
+                try:
+                    s.sendall(
+                        b"GET /healthz HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n"
+                        % host.encode()
+                    )
+                    s.recv(1)
+                except OSError:
+                    pass  # listening is all we came to learn; the courtesy is best-effort
                 return True
         except OSError:
             return False

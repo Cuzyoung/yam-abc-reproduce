@@ -22,6 +22,7 @@ alone, get it via ``PYTHONPATH=third_party/policy/openpi/packages/openpi-client/
 
 from __future__ import annotations
 
+import http
 import logging
 import traceback
 from collections.abc import Callable
@@ -70,6 +71,15 @@ def serve(
                 finally:
                     return
 
+    def health(conn, request):
+        """Answer /healthz like openpi's server does, so the GUI's liveness poll gets a
+        plain 200 instead of provoking a handshake-failure traceback every few seconds."""
+        if request.path == "/healthz":
+            return conn.respond(http.HTTPStatus.OK, "OK\n")
+        return None  # anything else: continue into the normal websocket handshake
+
     log.info("serving on ws://%s:%d  (metadata=%s)", host, port, meta)
-    with ws_serve(handler, host, port, compression=None, max_size=None) as server:
+    with ws_serve(
+        handler, host, port, compression=None, max_size=None, process_request=health
+    ) as server:
         server.serve_forever()
