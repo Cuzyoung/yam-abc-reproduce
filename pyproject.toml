@@ -153,10 +153,13 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [tool.uv]
-# ruckig==0.15.3 (pulled in by i2rt) is sdist-only and its build fails under
-# scikit-build-core >= 0.10, which rejects the package's deprecated `cmake.targets`.
-# i2rt declares this same constraint, but uv only honours build-constraint-dependencies
-# from the workspace root, so it has to be repeated here.
+# i2rt depends on ruckig==0.15.3, which ships no prebuilt wheel; its sdist build breaks
+# under scikit-build-core >= 0.10 (it rejects the package's deprecated `cmake.targets`).
+# This constraint makes uv build it with the older backend automatically -- no manual
+# pre-installs, no --no-build-isolation. i2rt declares the same constraint, but uv only
+# honours build-constraint-dependencies from the workspace root, so it has to be repeated
+# here. Verified: with this line a clean install compiles ruckig in ~20 s; without it the
+# build fails with "Use build.targets instead of cmake.targets".
 build-constraint-dependencies = ["scikit-build-core<0.10"]
 
 # Same story: uv ignores a path dependency's own [tool.uv] table, so openpi's overrides

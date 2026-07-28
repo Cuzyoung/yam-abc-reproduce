@@ -162,8 +162,9 @@ sudo bash scripts/setup_can_sudoers.sh   # bring CAN up without a sudo prompt at
 ```
 The ruckig build also needs `scikit-build-core<0.10` (newer versions reject its deprecated
 `cmake.targets`). That is pinned declaratively via `[tool.uv] build-constraint-dependencies`
-in `pyproject.toml`, so there is nothing to install by hand — `--no-build-isolation` is no
-longer needed.
+in `pyproject.toml`, so uv compiles it automatically and there is nothing to install by hand.
+Only if you install i2rt with plain pip from somewhere else do you still need the manual
+dance (`pip install "scikit-build-core<0.10"` first, then `--no-build-isolation`).
 
 2. `uv sync` fails with a missing `third_party/...` path — the submodules aren't checked out.
 uv validates every path dependency on each sync, even when the extra using it isn't selected,
