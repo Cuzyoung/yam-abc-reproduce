@@ -42,6 +42,15 @@ yam-abc-cameras = "yam_abc_reproduce.cli:cameras"
 yam-abc-deploy = "yam_abc_reproduce.deploy.run:deploy"
 yam-abc-doctor = "yam_abc_reproduce.doctor:main"
 
+[tool.uv]
+# i2rt depends on ruckig==0.15.3, which ships no prebuilt wheel; its sdist build
+# breaks under scikit-build-core >= 0.10 (deprecated cmake.targets). This
+# constraint makes uv build it with the older backend automatically -- no manual
+# pre-installs, no --no-build-isolation. Verified: with this line a clean
+# `uv pip install -e third_party/i2rt` compiles ruckig in ~20 s; without it the
+# build fails with "Use build.targets instead of cmake.targets".
+build-constraint-dependencies = ["scikit-build-core<0.10"]
+
 [tool.setuptools.packages.find]
 include = ["yam_abc_reproduce*"]
 

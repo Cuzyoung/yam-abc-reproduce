@@ -38,7 +38,7 @@ uv venv --python 3.12 .venv && source .venv/bin/activate
 uv pip install -e ".[gui,camera,lerobot,deploy,dev]"                 # + [realsense] for RealSense cameras
 uv pip install -e third_party/policy/openpi/packages/openpi-client
 # i2rt
-uv pip install -e third_party/i2rt --no-build-isolation
+uv pip install -e third_party/i2rt
 sudo bash scripts/setup_can_sudoers.sh   # bring CAN up without a sudo prompt at runtime
 ```
 
@@ -122,14 +122,16 @@ rollout with the arms in a safe pose. See the safety notes in each guide.
 ## Common Issues
 1. i2rt needs system build tools + ffmpeg (the
 Review tab transcodes episode video with it; without ffmpeg previews are silently black),
-and ruckig has no prebuilt wheel — install the build backend first, then build i2rt without
-isolation, and enable CAN:
+then enable CAN:
 ```bash
 sudo apt install build-essential python3-dev linux-headers-$(uname -r) ffmpeg
-uv pip install "scikit-build-core<0.10" nanobind cmake ninja setuptools
-uv pip install -e third_party/i2rt --no-build-isolation
 sudo bash scripts/setup_can_sudoers.sh   # bring CAN up without a sudo prompt at runtime
 ```
+ruckig (an i2rt dependency) has no prebuilt wheel; the `[tool.uv]`
+build-constraint in this repo's pyproject makes `uv pip install` compile it
+automatically. Only if you install i2rt with plain pip from elsewhere do you
+need the manual dance (`pip install "scikit-build-core<0.10"` first, then
+`--no-build-isolation`).
 
 ## Acknowledgements
 
