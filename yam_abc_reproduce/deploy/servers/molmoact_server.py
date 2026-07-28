@@ -1,7 +1,8 @@
 """MolmoAct2-BimanualYAM policy server on the YAM-ABC-Reproduce wire protocol.
 
-Runs in the molmoact2 venv (torch 2.5.1 / transformers 4.57). It REUSES the
-release server's ``Policy`` class from
+Needs a molmoact2 extra: `molmoact2` mirrors the upstream server env (torch 2.5.1+cu121 /
+transformers 4.57); `molmoact2-train` is what the GUI uses, because its torch carries the
+sm_120 kernels cu121 lacks. It REUSES the release server's ``Policy`` class from
 ``examples/yam/host_server_yam.py`` -- so every bf16 / snapshot-dir /
 tokenizer / device-cast workaround documented in that repo's CLAUDE.md is
 applied verbatim -- and just swaps the FastAPI+json_numpy shell for the
@@ -13,10 +14,10 @@ YAM-ABC-Reproduce obs -> MolmoAct mapping:
     prompt                       -> task/instruction
 Response: {"actions": (num_steps, 14) float32}
 
-Run (inside third_party/policy/molmoact2, its .venv):
+Run (cd third_party/policy/molmoact2 for its sources; python from the repo's .venv):
     python <yam_abc_reproduce>/yam_abc_reproduce/deploy/servers/molmoact_server.py --port 8202
-Deps in that venv: `pip install websockets` and the openpi-client package
-(for msgpack_numpy) -- see _wire.py.
+Extra deps: `websockets` and the openpi-client package (for msgpack_numpy) -- neither
+molmoact2 extra carries them, so add `--extra deploy` or use PYTHONPATH; see _wire.py.
 """
 
 from __future__ import annotations

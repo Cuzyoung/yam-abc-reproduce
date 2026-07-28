@@ -30,16 +30,41 @@ yam-abc-viz --repo-id <name> --root ./lerobot_ds --episode-index 0
 
 ## 2. Train (Train tab → Train policy)
 
-**One-time: set up the backend's venv.** Each policy trains in **its own submodule venv**
-(the YAM-ABC-Reproduce venv doesn't have jax/torch). Create it once for the backend(s) you'll use —
-the GUI launches training inside it, and if it's missing you'll get a `Failed to spawn`
-traceback:
+**One-time: install the backend.** A fresh YAM-ABC-Reproduce venv has no jax/torch, so add the
+backend(s) you'll use. Each is an extra of the repo's own `pyproject.toml`, installed from the
+submodule checkout — there is nothing to sync inside `third_party/`:
 
 ```bash
-cd third_party/policy/openpi                && uv sync   # pi0 / pi0.5  (JAX)
-cd third_party/policy/molmoact2/experiments && uv sync   # molmoact2    (torch cu128)
-cd third_party/policy/abc                   && uv sync   # abc          (torch cu128)
+uv sync --extra openpi          --extra gui --extra camera --extra convert --extra deploy
+uv sync --extra molmoact2-train --extra gui --extra camera --extra convert --extra deploy
+uv sync --extra abc-policy      --extra gui --extra camera --extra convert --extra deploy
 ```
+
+Two rules make those command lines look the way they do:
+
+- **`uv sync` prunes.** It makes the venv match *exactly* the extras you list, so any extra
+  you leave off is uninstalled. Sync a backend on its own and you lose `fastapi`/`uvicorn`
+  and the GUI stops booting. Always repeat the extras you still want.
+- **One backend at a time.** The three pin incompatible torch/jax builds, are declared as
+  conflicts in `pyproject.toml`, and cannot share one venv — `--all-extras` is rejected, and
+  each of the lines above *replaces* the previously installed backend.
+
+The GUI launches every trainer and policy server from this one venv (`gui/builders.py`), so
+serving two backends at once means two machines (or two checkouts). If the backend isn't
+installed you get a `... is not installed` error naming the exact command to run, instead of
+an ImportError several minutes into training.
+
+Two consequences of sharing one venv:
+
+- `rerun-sdk` is de-pinned to `>=0.32.2` in `[tool.uv] override-dependencies`, so i2rt can
+  coexist with the `lerobot==0.5.1` openpi pins. This affects only lerobot's own Rerun-based
+  dataset viewer, not training or serving.
+- openpi depends on `opencv-python` while `camera`/`gui` use `opencv-python-headless`. Both
+  ship the same `cv2` module, so `--extra openpi` together with either one puts two providers
+  of one import in the venv and install order decides which wins. If `import cv2` starts
+  failing in an openpi env, reinstall one of them
+  (`uv sync ... --reinstall-package opencv-python-headless`), or keep openpi on a box that
+  needs neither extra.
 
 Pick the **policy** backend, fill the fields, then **Launch Train** — the loss curve and
 logs stream live, with a status pill, progress + step counter, and the launched command
@@ -95,7 +120,9 @@ loads norm-stats under `assets/yam` regardless of the dataset name.
 
 ### molmoact2
 
-Runs in `experiments/.venv` (torch cu128 for sm_120). On a single 32 GB card only
+Needs the `molmoact2-train` extra — its torch carries sm_120 kernels (CUDA ≥ 12.8), unlike
+the `molmoact2` extra, which mirrors the submodule root's cu121 server env and so cannot run
+on an RTX 5090 at all. On a single 32 GB card only
 `action_expert_only` (frozen VLM, ~8 GB peak) fits comfortably; `lora`/`fft` need more
 VRAM. `base checkpoint` is a local HF-format dir (or `allenai/MolmoAct2-BimanualYAM`).
 
@@ -112,10 +139,11 @@ Build that cache before training:
 # 1. Convert recorded episodes -> ABC release MCAP (per-episode episode.mcap).
 #    Lay them out as  <root>/<task>/episode_*/episode.mcap , split into train/ and val/.
 
-# 2. Build the training cache (run in abc's own venv):
+# 2. Build the training cache (needs --extra abc-policy; run from the abc submodule so
+#    its abc_minimal/ package is importable, using this repo's venv):
 cd third_party/policy/abc
-.venv/bin/python export_mcap.py <root>/train  ../../../data/abc_cache/train_real 4
-.venv/bin/python export_mcap.py <root>/val    ../../../data/abc_cache/val_real   2
+../../../.venv/bin/python export_mcap.py <root>/train  ../../../data/abc_cache/train_real 4
+../../../.venv/bin/python export_mcap.py <root>/val    ../../../data/abc_cache/val_real   2
 
 # 3. Compute normalization stats FROM THIS DATASET (see gotcha below):
 cd ../../..

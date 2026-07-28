@@ -1,19 +1,21 @@
-"""Policy server adapters -- one per backend, each run in ITS OWN venv.
+"""Policy server adapters -- one per backend, each run with only that backend installed.
 
 These scripts are standalone: they do NOT import the ``yam_abc_reproduce`` package (the
-backends live in separate virtualenvs with incompatible deps -- torch 2.5.1 for
-molmoact, jax for openpi, etc.). They only import their own backend plus a tiny
-shared websocket shim (``_wire``) that speaks the openpi wire protocol, so the
-one YAM-ABC-Reproduce client (``yam_abc_reproduce.deploy.client``) talks to all of them.
+backends pin incompatible deps -- torch 2.5.1 for molmoact, jax for openpi, etc., which
+is why their extras are declared as conflicts in pyproject.toml). They only import their
+own backend plus a tiny shared websocket shim (``_wire``) that speaks the openpi wire
+protocol, so the one YAM-ABC-Reproduce client (``yam_abc_reproduce.deploy.client``) talks
+to all of them.
 
-Run each on the GPU box, inside that backend's venv:
+Run each on the GPU box after `uv sync`-ing that backend's extra, cd'd into its
+submodule (where the backend's own sources live):
 
-    # openpi (in third_party/policy/openpi, its .venv)
+    # openpi (uv sync --extra openpi; cd third_party/policy/openpi)
     python yam_abc_reproduce/deploy/servers/openpi_server.py --config <name> --checkpoint <dir> --port 8000
 
-    # molmoact (in third_party/policy/molmoact2, its .venv)
+    # molmoact (uv sync --extra molmoact2-train; cd third_party/policy/molmoact2)
     python yam_abc_reproduce/deploy/servers/molmoact_server.py --port 8202
 
-    # abc (in third_party/policy/abc, its .venv)
+    # abc (uv sync --extra abc-policy; cd third_party/policy/abc)
     python yam_abc_reproduce/deploy/servers/abc_server.py --checkpoint <ckpt> --prompt "..." --port 8300
 """

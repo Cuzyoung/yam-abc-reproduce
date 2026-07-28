@@ -6,8 +6,10 @@ each policy's own repo/env. All trainers emit ``@metric {"step":..,"loss":..}``
 lines (openpi/molmoact2/abc were patched) so the GUI draws a live loss curve.
 
 The Deploy tab submits a similar dict; ``build_deploy_command`` launches the
-policy SERVER for that backend in its own venv (same-machine topology). The
-client runs in-session (see gui/session.py start_deploy).
+policy SERVER for that backend (same-machine topology). Every command runs from
+this repo's own ``.venv`` -- the backends are extras of our pyproject.toml, so
+nothing here reaches into a per-submodule venv. The client runs in-session (see
+gui/session.py start_deploy).
 """
 
 from __future__ import annotations
@@ -22,28 +24,39 @@ _ABC = _REPO_ROOT / "third_party" / "policy" / "abc"
 _LEROBOT_HOME = _REPO_ROOT / "data" / "lerobot"      # openpi/molmoact2 resolve repo_id here
 _ABC_CACHE = _REPO_ROOT / "data" / "abc_cache"       # abc reads its prepared cache here
 _SERVERS = _REPO_ROOT / "yam_abc_reproduce" / "deploy" / "servers"   # per-backend server scripts
-# openpi-client (msgpack wire) isn't pip-installed in the molmoact2/abc venvs;
-# pull it in via PYTHONPATH instead of a full uv resolve.
+# openpi-client (msgpack wire) ships in the `deploy` extra, which a GPU box running only
+# --extra molmoact2-train / abc-policy need not have; pull it in via PYTHONPATH instead.
 _OPENPI_CLIENT = _OPENPI / "packages" / "openpi-client" / "src"
 _DEPLOY_PORT = {"pi0": 8000, "pi05": 8001, "molmoact2": 8202, "abc": 8300}
 
-# Each backend's own submodule venv (see docs/training.md), used to preflight it exists.
-_BACKEND_VENV = {
-    "pi0": _OPENPI / ".venv",
-    "pi05": _OPENPI / ".venv",
-    "molmoact2": _MOLMOACT / "experiments" / ".venv",
-    "abc": _ABC / ".venv",
-}
+# Everything launches from this repo's venv -- no per-submodule venv paths. Each backend's
+# stack is an extra of our own pyproject.toml, installed editable straight out of
+# third_party/, so `uv sync --extra <backend>` is the only setup step.
+_VENV = _REPO_ROOT / ".venv"
+_PY = _VENV / "bin" / "python"
+_TORCHRUN = _VENV / "bin" / "torchrun"
+# The extra that installs each backend, and a distribution only that extra brings in --
+# checked in site-packages to preflight the venv really holds the stack, since the backends
+# are mutually exclusive and a sync for one silently uninstalls another.
+_BACKEND_EXTRA = {"pi0": "openpi", "pi05": "openpi", "molmoact2": "molmoact2-train", "abc": "abc-policy"}
+_BACKEND_MARKER = {"pi0": "openpi-", "pi05": "openpi-", "molmoact2": "ai2_molmo-", "abc": "warp_lang-"}
+# Extras this GUI itself needs. They go in the remediation command below because `uv sync`
+# PRUNES every extra left off the command line -- syncing a backend on its own would
+# uninstall fastapi/uvicorn out from under the server printing the message.
+_GUI_EXTRAS = ("gui", "camera", "convert", "deploy")
 
 
 def _require_backend_venv(backend: str) -> None:
-    venv = _BACKEND_VENV.get(backend)
-    if venv is not None and not (venv / "bin" / "python").exists():
-        proj = venv.parent
-        rel = proj.relative_to(_REPO_ROOT) if proj.is_relative_to(_REPO_ROOT) else proj
+    marker = _BACKEND_MARKER.get(backend)
+    if marker is None:
+        return
+    if not any(_VENV.glob(f"lib/python*/site-packages/{marker}*.dist-info")):
+        cmd = "uv sync --extra " + " --extra ".join((_BACKEND_EXTRA[backend], *_GUI_EXTRAS))
         raise ValueError(
-            f"{backend} environment is not set up ({venv}/bin/python missing). "
-            f"Set it up once:  cd {rel} && uv sync"
+            f"{backend} is not installed (no {marker}* in {_VENV}). Install it with:  {cmd}  "
+            f"— keep the other extras on that line, because `uv sync` uninstalls every extra "
+            f"you leave out, this GUI's included. The policy backends are mutually exclusive, "
+            f"so this also replaces any other backend in the venv."
         )
 
 
@@ -81,12 +94,15 @@ def _train_openpi(p: dict, cfg: str) -> tuple[list[str], str]:
     # Arm count (2 = bimanual 14-D default, 1 = single-arm 7-D): must match between the
     # norm-stats and train steps, so pass it to both.
     arms = _int(p.get("arms"), 2)
+    # Call our venv's python outright rather than `uv run`: inside the submodule `uv run`
+    # would resolve openpi's own project and build third_party/policy/openpi/.venv, which is
+    # exactly the per-submodule env this repo no longer keeps.
     script = (
         f"cd {_OPENPI} && export HF_LEROBOT_HOME={_LEROBOT_HOME} HF_HUB_OFFLINE=1 && "
         f"echo '[yam-abc] computing norm stats for {ds} (a few min; tqdm may not stream)...' && "
-        f"uv run scripts/compute_norm_stats.py --config-name {cfg} --repo-id {ds} --num-arms {arms} && "
+        f"{_PY} scripts/compute_norm_stats.py --config-name {cfg} --repo-id {ds} --num-arms {arms} && "
         f"echo '[yam-abc] launching train.py — JAX compile + weight load first; first loss line can take 5-15 min...' && "
-        f"XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 uv run scripts/train.py {cfg} "
+        f"XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 {_PY} scripts/train.py {cfg} "
         f"--exp-name={run} --data.repo-id={ds} --data.num-arms={arms} "
         f"--num-train-steps={steps} --batch-size={bpg * gpus} --fsdp-devices={gpus} "
         f"--model.action-horizon={_int(p.get('chunk_size'), 50)} "
@@ -124,9 +140,11 @@ def _train_molmoact2(p: dict) -> tuple[list[str], str]:
         f"--action_expert_learning_rate={p.get('lr_action_expert', '5e-5')}"
     )
     resume = " --resume" if p.get("resume") else ""
-    exp = _MOLMOACT / "experiments"       # training lives here (own venv w/ olmo + torch cu128)
+    exp = _MOLMOACT / "experiments"       # training sources live here (olmo)
     # Environment learned from a verified single-GPU smoke run on the RTX 5090:
-    #  - run in experiments/.venv (torch 2.10+cu128 for sm_120), NOT the root server env
+    #  - needs a torch with sm_120 kernels, i.e. CUDA >= 12.8: `uv sync --extra
+    #    molmoact2-train` (torch 2.11.0, CUDA 13 runtime), NOT the molmoact2 submodule
+    #    root's cu121 server env (the `molmoact2` extra), which has no sm_120
     #  - LD_LIBRARY_PATH must include the venv's nvidia/*/lib so torchcodec finds libnppicc
     #  - MOLMO_DATA_DIR is read unconditionally by olmo's data loader
     #  - WANDB_* satisfy omegaconf ${oc.env:...} interpolation even in disabled mode
@@ -142,9 +160,9 @@ def _train_molmoact2(p: dict) -> tuple[list[str], str]:
         f"FREEMANI_LEROBOT_REPO={ds} FREEMANI_ACTION_HORIZON={_int(p.get('chunk_size'), 30)} "
         f"WANDB_MODE=disabled WANDB_API_KEY= WANDB_PROJECT=yam_abc_reproduce WANDB_ENTITY=yam_abc_reproduce "
         f"PYTHONPATH={exp} PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True && "
-        f"export LD_LIBRARY_PATH=\"$(ls -d {exp}/.venv/lib/python*/site-packages/nvidia/*/lib | tr '\\n' ':')$LD_LIBRARY_PATH\" && "
+        f"export LD_LIBRARY_PATH=\"$(ls -d {_VENV}/lib/python*/site-packages/nvidia/*/lib | tr '\\n' ':')$LD_LIBRARY_PATH\" && "
         f"mkdir -p {_REPO_ROOT}/data/molmo_data && "
-        f"{exp}/.venv/bin/torchrun --standalone --nproc-per-node={gpus} "
+        f"{_TORCHRUN} --standalone --nproc-per-node={gpus} "
         f"launch_scripts/train_lerobot.py {ckpt} yam_abc_reproduce_yam "
         f"--wandb.name={run} --wandb.project=yam_abc_reproduce --wandb.entity=yam_abc_reproduce "
         f"--save_folder=checkpoints/finetune/{run} "
@@ -177,10 +195,10 @@ def _train_abc(p: dict) -> tuple[list[str], str]:
     # "yam_abc_reproduce" mixture preset (config.py) points at those real-only dirs; without it
     # the default "bottles" preset also requires train_sim/val_sim and validate fails.
     # PYTHONUNBUFFERED=1 so train_loop's "step N loss ..." lines reach the GUI live.
-    # Run abc's own venv directly (its torch==2.11.0+cu128 supports the RTX 5090 sm_120).
+    # Runs the venv's torchrun directly (torch==2.11.0+cu128 supports the RTX 5090 sm_120).
     script = (
         f"cd {_ABC} && export ABC_CACHE={_ABC_CACHE} PYTHONUNBUFFERED=1 && "
-        f"{_ABC}/.venv/bin/torchrun --standalone --nproc-per-node={gpus} train.py "
+        f"{_TORCHRUN} --standalone --nproc-per-node={gpus} train.py "
         f"--cache-root={_ABC_CACHE} --mixture-preset=yam_abc_reproduce "
         f"--batch-size={_int(p.get('batch_per_gpu'), 90)} --train-steps={_int(p.get('steps'), 75000)} "
         f"--ckpt-every={_int(p.get('save_freq'), 5000)} --log-every={_int(p.get('log_freq'), 50)} "
@@ -202,10 +220,11 @@ def build_train_command(params: dict) -> tuple[list[str], str]:
     return fn(params)
 
 
-# --- deploy: launch the policy SERVER in its backend's venv -----------------
-# Each server runs in its own repo's venv (jax for openpi, torch cu128 for
-# molmoact2/abc — sm_120). Non-default flags/envs below were verified end-to-end
-# on the RTX 5090 (see yam_abc_reproduce/deploy). The client runs in-session, not here.
+# --- deploy: launch the policy SERVER from this repo's venv ------------------
+# The venv holds whichever backend extra was synced (jax for openpi, an sm_120-capable
+# torch for molmoact2/abc); each server still cd's into its submodule for its sources.
+# Non-default flags/envs below were verified end-to-end on the RTX 5090 (see
+# yam_abc_reproduce/deploy). The client runs in-session, not here.
 def _deploy_openpi(ckpt, prompt, port, p, default_cfg):
     cfg = p.get("config") or default_cfg
     # {pi0,pi05}_yam's YamInputs reads observation/image|left_wrist|right_wrist +
@@ -214,7 +233,7 @@ def _deploy_openpi(ckpt, prompt, port, p, default_cfg):
     ikm = p.get("image_key_map", "top=image,left=left_wrist,right=right_wrist")
     return (
         f"cd {_OPENPI} && XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 "
-        f"{_OPENPI}/.venv/bin/python {_SERVERS}/openpi_server.py "
+        f"{_PY} {_SERVERS}/openpi_server.py "
         f"--config {shlex.quote(cfg)} --checkpoint {shlex.quote(ckpt)} "
         f"--port {port} --prompt {shlex.quote(prompt)} "
         f"--flatten-prefix observation/ --image-key-map {shlex.quote(ikm)} "
@@ -231,20 +250,20 @@ def _train_deploy_pi05(ckpt, prompt, port, p):
 
 
 def _train_deploy_molmoact2(ckpt, prompt, port, p):
-    # Runs in experiments/.venv (torch cu128 works on sm_120; the root server env
-    # torch 2.5.1+cu121 does not). ckpt = a local HF-format dir (OLMo-core finetune
-    # converted via convert_molmoact2_to_hf). norm-tag auto-detected from norm_stats.json.
-    exp = _MOLMOACT / "experiments"
+    # Served from the molmoact2 *training* extra (molmoact2-train): its torch has sm_120
+    # kernels, the submodule root's torch 2.5.1+cu121 does not. ckpt = a local HF-format dir
+    # (OLMo-core finetune converted via convert_molmoact2_to_hf). norm-tag auto-detected
+    # from norm_stats.json.
     ck = f"--checkpoint {shlex.quote(ckpt)} " if ckpt else ""
     return (
         f"cd {_MOLMOACT} && PYTHONPATH={_OPENPI_CLIENT} "
-        f"{exp}/.venv/bin/python {_SERVERS}/molmoact_server.py "
+        f"{_PY} {_SERVERS}/molmoact_server.py "
         f"{ck}--molmoact-repo {_MOLMOACT} --port {port} --device cuda:0 --dtype bfloat16"
     )
 
 
 def _train_deploy_abc(ckpt, prompt, port, p):
-    # abc's own venv (torch 2.11+cu128). A LoRA checkpoint is auto-merged by the
+    # abc's torch 2.11+cu128 env. A LoRA checkpoint is auto-merged by the
     # server before load. ABC_CACHE holds norm_stats/DINOv3/CLIP.
     # ABC_DEBUG_DUMP: server writes the first live obs (per-camera PNGs + state.npy)
     # here so it can be diffed against a known-good reference to catch an obs shift.
@@ -252,7 +271,7 @@ def _train_deploy_abc(ckpt, prompt, port, p):
     return (
         f"cd {_ABC} && ABC_CACHE={_ABC_CACHE} PYTHONPATH={_ABC}:{_OPENPI_CLIENT} "
         f"ABC_DEBUG_DUMP={dump} "
-        f"{_ABC}/.venv/bin/python {_SERVERS}/abc_server.py "
+        f"{_PY} {_SERVERS}/abc_server.py "
         f"--checkpoint {shlex.quote(ckpt)} --prompt {shlex.quote(prompt)} "
         f"--port {port} --device cuda"
     )
@@ -263,7 +282,7 @@ _DEPLOY = {"pi0": _train_deploy_pi0, "pi05": _train_deploy_pi05,
 
 
 def build_deploy_command(params: dict) -> tuple[list[str], str]:
-    """Launch the policy SERVER for ``backend`` in its own venv (same-machine
+    """Launch the policy SERVER for ``backend`` from this repo's venv (same-machine
     topology). For a remote GPU box, run the same script there and point the
     in-session client at its host:port instead."""
     backend = params.get("backend", "pi0")
@@ -294,7 +313,7 @@ def build_convert_command(params: dict) -> tuple[list[str], str]:
     fmt = params.get("to", "lerobot")
     repo_id = (params.get("repo_id") or task or "yam_abc_reproduce/dataset").strip()
     script = (
-        f"cd {_REPO_ROOT} && {_REPO_ROOT}/.venv/bin/yam-abc-convert "
+        f"cd {_REPO_ROOT} && {_VENV}/bin/yam-abc-convert "
         f"{shlex.quote(src)} --to {shlex.quote(fmt)} --repo-id {shlex.quote(repo_id)}"
     )
     return _bash(script)

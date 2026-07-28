@@ -1,6 +1,6 @@
 """openpi (pi0 / pi0.5) policy server on the YAM-ABC-Reproduce wire protocol.
 
-Runs in the openpi venv. This is the target for the model you trained on
+Needs the `openpi` extra (uv sync --extra openpi). This is the target for the model you trained on
 YAM-ABC-Reproduce-collected data. It loads your trained checkpoint via openpi's own
 ``create_trained_policy`` and serves it with openpi's native
 ``WebsocketPolicyServer`` -- which already speaks the exact wire protocol the
@@ -16,7 +16,7 @@ your openpi TrainConfig). Adjust --image-key-map to bridge the two. If your
 config already reads `images`/`state`/`prompt` (aloha-style), the default
 passthrough works as-is.
 
-Run (inside third_party/policy/openpi, its .venv):
+Run (cd third_party/policy/openpi for its sources; python from the repo's .venv):
     python <yam_abc_reproduce>/yam_abc_reproduce/deploy/servers/openpi_server.py \
         --config <your_train_config_name> \
         --checkpoint checkpoints/<your_config>/<exp>/<step> \

@@ -25,9 +25,13 @@ standard dataset, fine-tune a VLA policy, and run it on the real arms.
 
 ## Install
 
-Clone the repository. The submodules are **required** — `i2rt` and `openpi-client` are
-declared as path dependencies, so `uv sync` fails if `third_party/` is empty. All submodule
-remotes are SSH, so you need a GitHub SSH key set up:
+Clone the repository. All four submodules are **required** and there is never a `uv sync` to
+run *inside* one. `i2rt`, `openpi` (+ `openpi-client`) and `molmoact2/experiments` are
+installed editable from the checkout, so `uv sync` fails outright if those paths are missing;
+`policy/abc` and the `policy/molmoact2` root declare no `[build-system]` and cannot be
+installed, so their extras carry a hand-mirrored copy of their dependency lists and their
+code is run in place from the checkout. All submodule remotes are SSH, so you need a GitHub
+SSH key set up:
 ```bash
 git clone --recurse-submodules git@github.com:i2rt-robotics/yam-abc-reproduce.git
 # already cloned without submodules?
@@ -38,19 +42,36 @@ Install — for the GUI, collection, review, and connecting to a remote policy s
 ```bash
 cd YAM-ABC-Reproduce
 sudo apt install build-essential python3-dev ffmpeg   # i2rt builds ruckig from source; ffmpeg for Review video
-uv sync --all-extras
+uv sync --extra camera --extra realsense --extra gui --extra convert --extra deploy
 sudo bash scripts/setup_can_sudoers.sh   # bring CAN up without a sudo prompt at runtime
 ```
 
 `uv sync` creates `.venv` (Python 3.12, pinned by `.python-version`), installs everything
-from `uv.lock` — including `i2rt` and `openpi-client` from `third_party/` — and installs this
-package editable so the `yam-abc-*` commands work. There is no `uv pip install` step.
+from `uv.lock` — including `i2rt` from `third_party/`, which is a base dependency and so is
+always installed — and installs this package editable so the `yam-abc-*` commands work.
+There is no `uv pip install` step.
+
+> `uv sync --all-extras` is **not** valid here. The policy-backend extras (`openpi`,
+> `molmoact2`, `molmoact2-train`, `abc-policy`) pin mutually incompatible torch/jax builds
+> and are declared as conflicts, so uv refuses to select more than one. List the extras you
+> want, or pass `--all-extras` with `--no-extra` for each backend.
 
 On a robot host that only teleoperates and talks to a remote policy server, you can skip the
-training/conversion dependencies (torch, lerobot) and the dev tools:
+conversion dependencies (torch, lerobot) and the dev tools:
 ```bash
-uv sync --extra robot --extra deploy --extra camera --extra gui --no-default-groups
+uv sync --extra deploy --extra camera --extra gui --no-default-groups
 ```
+
+Training or serving a policy adds **one** backend extra — see
+[docs/training.md](docs/training.md). `uv sync` makes the venv match exactly what you list, so
+**repeat the extras you already have** or they get uninstalled:
+```bash
+uv sync --extra openpi          --extra gui --extra camera --extra convert --extra deploy
+uv sync --extra molmoact2-train --extra gui --extra camera --extra convert --extra deploy
+uv sync --extra abc-policy      --extra gui --extra camera --extra convert --extra deploy
+```
+Only one backend at a time — see the conflicts note above. On a GPU box with no cameras or
+GUI, drop those extras and keep `deploy` (the servers need its `openpi-client`).
 
 ## Hardware Setup
 Hardware wiring (CAN buses, udev names, station/camera config, leader calibration) is in
@@ -66,7 +87,7 @@ yam-abc-gui          # http://localhost:8042
 
 Opens the GUI. **Collect** and **Review** work
 end-to-end — teleoperate, record a few episodes, and inspect them. The **Train** and
-**Deploy** tabs are browsable here; running them for real needs each backend's venv. Full walkthrough: [collect.md](docs/collect.md) → [training.md](docs/training.md) →
+**Deploy** tabs are browsable here; running them for real needs that backend's extra installed. Full walkthrough: [collect.md](docs/collect.md) → [training.md](docs/training.md) →
 [deploy.md](docs/deploy.md).
 
 ## Documentation
@@ -114,12 +135,13 @@ rollout with the arms in a safe pose. See the safety notes in each guide.
 
 ## Common Issues
 1. i2rt pulls in `ruckig`, which ships no prebuilt wheel and compiles C++ at install time, so
-`uv sync` needs system build tools. ffmpeg is separate — the Review tab transcodes episode
+`uv sync` needs system build tools — on *every* install, since i2rt is a base dependency.
+ffmpeg is separate — the Review tab transcodes episode
 video with it, and without ffmpeg previews are silently black. `linux-headers` is for the CAN
 driver, not the build:
 ```bash
 sudo apt install build-essential python3-dev linux-headers-$(uname -r) ffmpeg
-uv sync --all-extras
+uv sync --extra camera --extra realsense --extra gui --extra convert --extra deploy
 sudo bash scripts/setup_can_sudoers.sh   # bring CAN up without a sudo prompt at runtime
 ```
 The ruckig build also needs `scikit-build-core<0.10` (newer versions reject its deprecated
@@ -128,8 +150,13 @@ in `pyproject.toml`, so there is nothing to install by hand — `--no-build-isol
 longer needed.
 
 2. `uv sync` fails with a missing `third_party/...` path — the submodules aren't checked out.
-uv validates every path dependency on each sync, even when the extra using it isn't selected.
-Run `git submodule update --init --recursive`.
+uv validates every path dependency on each sync, even when the extra using it isn't selected,
+and there are four (`i2rt`, `policy/openpi`, `policy/openpi/packages/openpi-client`,
+`policy/molmoact2/experiments`). Run `git submodule update --init --recursive`.
+
+3. `error: Extras ... are incompatible with the declared conflicts` — you selected more than
+one policy backend (or used `--all-extras`). Sync one backend at a time; see the note in
+[Install](#install).
 
 ## Acknowledgements
 
