@@ -42,6 +42,16 @@ uv pip install -e third_party/i2rt --no-build-isolation
 sudo bash scripts/setup_can_sudoers.sh   # bring CAN up without a sudo prompt at runtime
 ```
 
+Sanity-check a station (read-only; safe during teleop):
+
+```bash
+yam-abc-doctor        # CAN naming + bus fingerprints vs config, cameras, GPU, deps
+```
+
+> Note: `git clone --recurse-submodules` prints an error for a nested submodule
+> inside the MolmoAct2/YAM fork (missing URL in its .gitmodules — an upstream
+> bug). It is harmless: everything this repo needs is checked out.
+
 Optional — use the `yam-abc-*` commands without activating the venv:
 
 ```bash
