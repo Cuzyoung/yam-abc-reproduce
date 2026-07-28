@@ -369,14 +369,10 @@ def create_app(
     def _port_probe(host: str, port: int, timeout: float = 0.6) -> bool:
         """Is something accepting TCP on host:port?
 
-        The connection is closed *politely* -- with a real HTTP request, and only after
-        reading the reply. What is listening here is always a websockets server, and a
-        connection that hangs up before sending a request line makes it log a full
-        "opening handshake failed / did not receive a valid HTTP request" traceback. This
-        probe runs every few seconds per poller, so that buries the server's real log.
-        A well-formed request is answered instead (200 from openpi's /healthz and from
-        _wire's, else 426) and logged as one INFO line. Sending without reading the reply
-        is NOT enough -- hanging up mid-response produces the same traceback.
+        Closes politely -- with a real request, and only after reading the reply. A
+        websockets server logs a full handshake-failure traceback for every connection
+        that hangs up early, and this polls every few seconds. Reading matters: hanging
+        up mid-response produces the same traceback.
         """
         import socket as _socket
         try:

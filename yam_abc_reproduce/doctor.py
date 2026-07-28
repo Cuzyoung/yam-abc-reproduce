@@ -1,11 +1,9 @@
 """yam-abc-doctor: read-only station self-check.
 
-Compares what the hardware actually presents (CAN interfaces and their traffic
-fingerprints, cameras, GPU, system deps) against what the station config
-expects, and prints PASS/WARN/FAIL rows with a concrete fix for every finding.
-Everything here is passive: no CAN frame is transmitted, no camera is opened
-for streaming, no process is touched — safe to run at any time, including
-while teleop is live.
+Compares what the hardware presents (CAN interfaces and their traffic fingerprints,
+cameras, GPU, system deps) against what the station config expects, printing PASS/WARN/FAIL
+rows with a concrete fix for each finding. Entirely passive — no CAN frame sent, no camera
+streamed, no process touched — so it is safe to run even while teleop is live.
 
 Usage:
     yam-abc-doctor                 # checks against configs/station_yam.yaml
@@ -64,10 +62,8 @@ def load_station(config_path: Path) -> dict:
 
 
 def expected_channels(robot_cfg: dict) -> dict[str, str]:
-    """{channel_name: expected_kind} from the station config.
-
-    kind is 'follower' (motor chain) or the controller type prefix
-    ('passive_gello' / 'yam_lead')."""
+    """{channel_name: kind} from the station config, where kind is 'follower' (motor
+    chain) or the controller type prefix ('passive_gello' / 'yam_lead')."""
     from .config import controller_channel, robot_channel
 
     out: dict[str, str] = {}

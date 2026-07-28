@@ -1,15 +1,14 @@
 """Per-backend command builders for Job-backed work (train / deploy).
 
-The Train tab submits one canonical ``params`` dict (see gui/train_schema.py for
-the fields per backend). Here we translate it into the *real* launch command for
-each policy's own repo/env. All trainers emit ``@metric {"step":..,"loss":..}``
-lines (openpi/molmoact2/abc were patched) so the GUI draws a live loss curve.
+The Train tab submits one canonical ``params`` dict (gui/train_schema.py has the fields
+per backend); here it becomes the *real* launch command for that policy's repo. All
+trainers emit ``@metric {"step":..,"loss":..}`` lines (openpi/molmoact2/abc were patched)
+so the GUI draws a live loss curve.
 
-The Deploy tab submits a similar dict; ``build_deploy_command`` launches the
-policy SERVER for that backend (same-machine topology). Every command runs from
-this repo's own ``.venv`` -- the backends are extras of our pyproject.toml, so
-nothing here reaches into a per-submodule venv. The client runs in-session (see
-gui/session.py start_deploy).
+The Deploy tab submits a similar dict, and ``build_deploy_command`` launches that
+backend's policy SERVER. Every command runs from this repo's own ``.venv`` -- the backends
+are dependency-groups of our pyproject.toml, so nothing reaches into a per-submodule venv.
+The client runs in-session (see gui/session.py start_deploy).
 """
 
 from __future__ import annotations
@@ -35,13 +34,11 @@ _DEPLOY_PORT = {"pi0": 8000, "pi05": 8001, "molmoact2": 8202, "abc": 8300}
 _VENV = _REPO_ROOT / ".venv"
 _PY = _VENV / "bin" / "python"
 _TORCHRUN = _VENV / "bin" / "torchrun"
-# Make openpi's gs:// downloads (pi0/pi05 base params, PaliGemma tokenizer) honour a proxy.
-# They go through fsspec -> gcsfs, which builds its aiohttp session with no `trust_env`, and
-# aiohttp only reads http_proxy/https_proxy when trust_env=True -- so behind a proxy they
-# dial storage.googleapis.com direct and hang instead of erroring. fsspec's FSSPEC_<PROTOCOL>
-# channel is the way in from outside the code: the single-underscore form is JSON-parsed into
-# the GCSFileSystem kwargs. Do NOT use FSSPEC_GS_SESSION_KWARGS -- that longer form is passed
-# through as a raw string, which then blows up in ClientSession(**str).
+# Make openpi's gs:// downloads (pi0/pi05 base params, PaliGemma tokenizer) honour a proxy:
+# they go through gcsfs, whose aiohttp session ignores http_proxy without trust_env=True,
+# and so hang instead of erroring. FSSPEC_<PROTOCOL> is fsspec's way in from outside the
+# code -- but only this single-underscore form, which it JSON-parses into the GCSFileSystem
+# kwargs. FSSPEC_GS_SESSION_KWARGS arrives as a raw string and dies in ClientSession(**str).
 _FSSPEC_GS_TRUST_ENV = """FSSPEC_GS='{"session_kwargs": {"trust_env": true}}'"""
 # The group that installs each backend, and a distribution only that group brings in --
 # checked in site-packages to preflight the venv really holds the stack, since the backends
@@ -287,9 +284,8 @@ _DEPLOY = {"pi0": _train_deploy_pi0, "pi05": _train_deploy_pi05,
 
 
 def build_deploy_command(params: dict) -> tuple[list[str], str]:
-    """Launch the policy SERVER for ``backend`` from this repo's venv (same-machine
-    topology). For a remote GPU box, run the same script there and point the
-    in-session client at its host:port instead."""
+    """Launch ``backend``'s policy SERVER from this repo's venv, same machine. For a
+    remote GPU box, run the same script there and point the client at its host:port."""
     backend = params.get("backend", "pi0")
     fn = _DEPLOY.get(backend)
     if fn is None:
@@ -309,8 +305,8 @@ def build_deploy_command(params: dict) -> tuple[list[str], str]:
 
 # --- convert: run yam-abc-convert as a job so its progress streams to the GUI --------
 def build_convert_command(params: dict) -> tuple[list[str], str]:
-    """Run yam-abc-convert (recorded episodes -> LeRobot/ABC dataset) in the YAM-ABC-Reproduce
-    venv so the GUI can stream its progress like any other job — no terminal needed."""
+    """Run yam-abc-convert (episodes -> LeRobot/ABC dataset) as a job, so the GUI streams
+    its progress like any other — no terminal needed."""
     task = (params.get("task") or params.get("dataset") or "").strip()
     src = params.get("src") or (f"data/episodes/{task}" if task else "")
     if not src:

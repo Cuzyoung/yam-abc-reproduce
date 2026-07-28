@@ -1,12 +1,10 @@
 """MolmoAct2-BimanualYAM policy server on the YAM-ABC-Reproduce wire protocol.
 
-Needs a molmoact2 extra: `molmoact2` mirrors the upstream server env (torch 2.5.1+cu121 /
-transformers 4.57); `molmoact2-train` is what the GUI uses, because its torch carries the
-sm_120 kernels cu121 lacks. It REUSES the release server's ``Policy`` class from
-``examples/yam/host_server_yam.py`` -- so every bf16 / snapshot-dir /
-tokenizer / device-cast workaround documented in that repo's CLAUDE.md is
-applied verbatim -- and just swaps the FastAPI+json_numpy shell for the
-YAM-ABC-Reproduce websocket shell.
+Needs a molmoact2 group: `molmoact2` mirrors the upstream server env (torch 2.5.1+cu121 /
+transformers 4.57); the GUI uses `molmoact2-train`, whose torch carries the sm_120 kernels
+cu121 lacks. REUSES the release server's ``Policy`` from ``examples/yam/host_server_yam.py``
+-- so its bf16 / snapshot-dir / tokenizer / device-cast workarounds apply verbatim -- and
+only swaps the FastAPI+json_numpy shell for the websocket one.
 
 YAM-ABC-Reproduce obs -> MolmoAct mapping:
     images["top"|"left"|"right"] -> ordered [top, left, right] PIL list

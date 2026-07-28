@@ -26,16 +26,11 @@ import numpy as np
 
 
 def _bypass_proxy_for(host: str) -> None:
-    """Keep the policy-server connection off any proxy configured in the environment.
+    """Exempt the policy server from any proxy set in the environment.
 
-    websockets >= 14 dials the proxy from the environment *by default*, and urllib's
-    proxy_bypass does not exempt loopback -- so with http_proxy/https_proxy/socks_proxy
-    set, ``ws://127.0.0.1:8000`` is routed at the proxy, which fails in a way that reads
-    like the server is down: an HTTP proxy refuses CONNECT to a loopback address, and a
-    ``socks5://`` value raises ``ImportError: connecting through a SOCKS proxy requires
-    python-socks``. A policy server is always reached directly -- same host, or a GPU box
-    on the LAN -- so exempt it here instead of requiring every operator to remember
-    no_proxy. Both spellings, since either can win in urllib's env scan.
+    websockets >= 14 proxies by default and urllib does not exempt loopback, so
+    ``ws://127.0.0.1`` is routed at the proxy and fails as if the server were down. A
+    policy server is always reached directly. Both spellings: either can win urllib's scan.
     """
     for var in ("no_proxy", "NO_PROXY"):
         hosts = [h.strip() for h in os.environ.get(var, "").split(",") if h.strip()]
@@ -83,9 +78,7 @@ class WebsocketPolicyClient:
     ) -> None:
         from openpi_client import websocket_client_policy
 
-        # Before connecting: WebsocketClientPolicy does not pass `proxy=None`, so without
-        # this the env's proxy is used for the policy server. See _bypass_proxy_for.
-        _bypass_proxy_for(host)
+        _bypass_proxy_for(host)  # WebsocketClientPolicy passes no proxy=None of its own
         self._client = websocket_client_policy.WebsocketClientPolicy(host, port, api_key)
         self.metadata: dict = self._client.get_server_metadata()
         self.open_loop_horizon = int(open_loop_horizon)

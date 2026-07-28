@@ -1,11 +1,10 @@
 """Policy server adapters -- one per backend, each run with only that backend installed.
 
-These scripts are standalone: they do NOT import the ``yam_abc_reproduce`` package (the
-backends pin incompatible deps -- torch 2.5.1 for molmoact, jax for openpi, etc., which
-is why their extras are declared as conflicts in pyproject.toml). They only import their
-own backend plus a tiny shared websocket shim (``_wire``) that speaks the openpi wire
-protocol, so the one YAM-ABC-Reproduce client (``yam_abc_reproduce.deploy.client``) talks
-to all of them.
+These scripts are standalone: they do NOT import the ``yam_abc_reproduce`` package,
+because the backends pin incompatible deps (torch 2.5.1 for molmoact, jax for openpi --
+hence the conflicts declared in pyproject.toml). Each imports only its own backend plus
+the shared ``_wire`` shim, which speaks the openpi wire protocol -- so the one client,
+``yam_abc_reproduce.deploy.client``, talks to all of them.
 
 Run each on the GPU box after `uv sync`-ing that backend's group, cd'd into its
 submodule (where the backend's own sources live):

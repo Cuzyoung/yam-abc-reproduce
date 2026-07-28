@@ -1,20 +1,18 @@
 """openpi (pi0 / pi0.5) policy server on the YAM-ABC-Reproduce wire protocol.
 
-Needs the `openpi` group (uv sync --extra deploy --group openpi). This is the target for the model you trained on
-YAM-ABC-Reproduce-collected data. It loads your trained checkpoint via openpi's own
-``create_trained_policy`` and serves it with openpi's native
-``WebsocketPolicyServer`` -- which already speaks the exact wire protocol the
-YAM-ABC-Reproduce client uses, so NO custom wire code is needed here.
+Needs the `openpi` group (uv sync --extra deploy --group openpi). Loads your trained
+checkpoint via openpi's ``create_trained_policy`` and serves it with openpi's native
+``WebsocketPolicyServer``, which already speaks the client's wire protocol -- so there
+is no custom wire code here.
 
-The only glue is a key remap: the YAM-ABC-Reproduce client sends
+The only glue is a key remap: the client sends
 
     {"images": {<role>: HWC uint8}, "state": (S,), "prompt": str}
 
-while your trained config's Input transform expects whatever feature keys your
-LeRobot dataset used (defined in yam_abc_reproduce/data/formats/lerobot_format.py and
-your openpi TrainConfig). Adjust --image-key-map to bridge the two. If your
-config already reads `images`/`state`/`prompt` (aloha-style), the default
-passthrough works as-is.
+while your trained config's Input transform expects the feature keys your LeRobot
+dataset used (see data/formats/lerobot_format.py and your openpi TrainConfig). Bridge
+the two with --image-key-map; a config already reading `images`/`state`/`prompt`
+(aloha-style) needs no flag.
 
 Run (cd third_party/policy/openpi for its sources; python from the repo's .venv):
     python <yam_abc_reproduce>/yam_abc_reproduce/deploy/servers/openpi_server.py \
@@ -34,12 +32,9 @@ import os
 
 import numpy as np
 
-# Serving still fetches the PaliGemma tokenizer from gs://big_vision, via fsspec -> gcsfs.
-# gcsfs builds its aiohttp session without `trust_env`, and aiohttp only reads
-# http_proxy/https_proxy when trust_env=True -- so behind a proxy that fetch dials
-# storage.googleapis.com direct and hangs. fsspec reads FSSPEC_GS when it is imported, which
-# happens under the `from openpi...` imports inside main(), so this has to be set at module
-# scope to land first. setdefault, so an explicit value from the caller still wins.
+# Serving fetches the PaliGemma tokenizer from gs://big_vision via gcsfs, whose aiohttp
+# session ignores http_proxy without trust_env=True. Must be at module scope: fsspec reads
+# FSSPEC_GS when imported, which happens under the `from openpi...` imports in main().
 os.environ.setdefault("FSSPEC_GS", '{"session_kwargs": {"trust_env": true}}')
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")

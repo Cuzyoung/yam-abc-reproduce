@@ -1,10 +1,9 @@
 """The GUI's policy-server liveness poll must not make the server log a traceback.
 
-_port_probe runs every few seconds per poller. A connection that hangs up before sending
-an HTTP request line makes a websockets server log a full "opening handshake failed /
-did not receive a valid HTTP request" traceback -- which buried the real server log badly
-enough to look like the server had crashed. Probed against our own _wire server, which is
-what the abc/molmoact2 backends serve with.
+A connection that hangs up before sending an HTTP request line makes a websockets server
+log a full handshake-failure traceback -- and _port_probe polls every few seconds, which
+buried the real log badly enough to look like a crash. Probed against our own _wire
+server, which is what the abc/molmoact2 backends serve with.
 """
 
 import logging

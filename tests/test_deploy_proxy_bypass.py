@@ -1,8 +1,8 @@
 """The policy-server connection must ignore any proxy set in the environment.
 
-Regression guard for a failure that reads like the server being down: with a proxy
-exported (as the lab stations do), websockets routes even ws://127.0.0.1 at the proxy,
-and a socks5:// value dies with "connecting through a SOCKS proxy requires python-socks".
+With a proxy exported (as the lab stations do), websockets routes even ws://127.0.0.1 at
+the proxy, which fails as if the server were down -- a socks5:// value dies with
+"connecting through a SOCKS proxy requires python-socks".
 """
 
 import os
@@ -27,7 +27,7 @@ def test_bypass_exempts_the_policy_server(monkeypatch):
 
 
 def test_bypass_is_additive_and_idempotent(monkeypatch):
-    """A remote GPU box must not clobber an operator's existing no_proxy list."""
+    """A remote GPU box must not clobber an operator's existing no_proxy entries."""
     monkeypatch.setenv("no_proxy", "example.com")
     monkeypatch.delenv("NO_PROXY", raising=False)
 

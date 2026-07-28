@@ -76,10 +76,8 @@ def test_job_lifecycle(client):
 def test_openpi_train_command_makes_gcsfs_proxy_aware():
     """The openpi train command must export FSSPEC_GS as a *shell-quoted JSON dict*.
 
-    openpi pulls the pi0 base params + PaliGemma tokenizer over gs:// via gcsfs, whose
-    aiohttp session ignores http_proxy unless trust_env=True. Two ways to break this
-    silently: shell-mangled quoting, or using the FSSPEC_GS_SESSION_KWARGS spelling, which
-    fsspec passes through as a raw string instead of parsing (-> ClientSession(**str)).
+    Two ways to break gcsfs's proxy handling silently: shell-mangled quoting, or the
+    FSSPEC_GS_SESSION_KWARGS spelling, which fsspec passes through as a raw string.
     """
     import json
     import subprocess

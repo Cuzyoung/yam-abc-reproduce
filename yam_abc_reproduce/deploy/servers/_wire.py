@@ -8,16 +8,12 @@ expects, per connection:
      back a msgpack-packed response dict; if the server instead sends a *string*
      frame, the client raises it as an error.
 
-openpi's own ``WebsocketPolicyServer`` implements this with asyncio and pulls in
-the full (heavy) openpi package. The molmoact/abc extras do NOT want that
-dependency, so this reimplements the same handshake with the sync websockets
-server and only ``openpi_client.msgpack_numpy`` for encoding -- which guarantees
-wire compatibility because both ends use the same packer.
+openpi's own ``WebsocketPolicyServer`` does this with asyncio, but pulls in the full
+(heavy) openpi package, which the molmoact/abc extras do not want. Reusing
+``openpi_client.msgpack_numpy`` for encoding is what guarantees wire compatibility.
 
-Dependencies: ``websockets``, plus ``openpi_client.msgpack_numpy``. The `openpi` extra
-depends on openpi-client directly so it provides both; with `molmoact2*` / `abc-policy`
-alone, get it via ``PYTHONPATH=third_party/policy/openpi/packages/openpi-client/src``
--- see docs/deploy.md.
+Needs ``websockets`` + ``openpi_client``. The `openpi` extra provides both; with
+`molmoact2*` / `abc-policy` alone, put openpi-client on PYTHONPATH -- see docs/deploy.md.
 """
 
 from __future__ import annotations
@@ -72,8 +68,8 @@ def serve(
                     return
 
     def health(conn, request):
-        """Answer /healthz like openpi's server does, so the GUI's liveness poll gets a
-        plain 200 instead of provoking a handshake-failure traceback every few seconds."""
+        """/healthz -> 200, as openpi's server does: keeps the GUI's liveness poll from
+        provoking a handshake-failure traceback."""
         if request.path == "/healthz":
             return conn.respond(http.HTTPStatus.OK, "OK\n")
         return None  # anything else: continue into the normal websocket handshake
