@@ -1,11 +1,9 @@
 """yam-abc-doctor: read-only station self-check.
 
-Compares what the hardware actually presents (CAN interfaces and their traffic
-fingerprints, cameras, GPU, system deps) against what the station config
-expects, and prints PASS/WARN/FAIL rows with a concrete fix for every finding.
-Everything here is passive: no CAN frame is transmitted, no camera is opened
-for streaming, no process is touched — safe to run at any time, including
-while teleop is live.
+Compares what the hardware presents (CAN interfaces and their traffic fingerprints,
+cameras, GPU, system deps) against what the station config expects, printing PASS/WARN/FAIL
+rows with a concrete fix for each finding. Entirely passive — no CAN frame sent, no camera
+streamed, no process touched — so it is safe to run even while teleop is live.
 
 Usage:
     yam-abc-doctor                 # checks against configs/station_yam.yaml
@@ -64,10 +62,8 @@ def load_station(config_path: Path) -> dict:
 
 
 def expected_channels(robot_cfg: dict) -> dict[str, str]:
-    """{channel_name: expected_kind} from the station config.
-
-    kind is 'follower' (motor chain) or the controller type prefix
-    ('passive_gello' / 'yam_lead')."""
+    """{channel_name: kind} from the station config, where kind is 'follower' (motor
+    chain) or the controller type prefix ('passive_gello' / 'yam_lead')."""
     from .config import controller_channel, robot_channel
 
     out: dict[str, str] = {}
@@ -185,7 +181,7 @@ def check_cameras(repo_root: Path, cameras_config: str | None) -> list[Finding]:
         import pyrealsense2 as rs  # type: ignore
     except ImportError:
         return [Finding("cameras", SKIP, "pyrealsense2 not installed",
-                        'uv pip install -e ".[realsense]"')]
+                        "uv sync --extra camera")]
     present = {d.get_info(rs.camera_info.serial_number) for d in rs.context().query_devices()}
     out = []
     for serial, name in expected.items():
@@ -249,14 +245,18 @@ def check_system(repo_root: Path, expected_ch: dict[str, str]) -> list[Finding]:
     else:
         out.append(Finding("sys.udev", PASS, "udev rules present" if rules.exists()
                            else "no named channels required"))
-    for backend, marker in (("openpi", "third_party/policy/openpi/.venv"),
-                            ("abc", "third_party/policy/abc/.venv"),
-                            ("molmoact2", "third_party/policy/molmoact2/experiments/.venv")):
-        p = repo_root / marker
-        out.append(Finding(f"sys.backend.{backend}", PASS, "venv present") if p.is_dir() else
-                   Finding(f"sys.backend.{backend}", WARN, "backend venv not built "
+    # Backends install into this repo's venv as dependency-groups (there are no per-submodule
+    # venvs), so probe site-packages for a distribution only that group brings in -- the same
+    # markers gui/builders.py preflights with. At most one can be present: the groups pin
+    # incompatible torch/jax builds and are declared as conflicts in pyproject.toml.
+    for backend, group, marker in (("openpi", "openpi", "openpi-"),
+                                   ("abc", "abc-policy", "warp_lang-"),
+                                   ("molmoact2", "molmoact2-train", "ai2_molmo-")):
+        found = any((repo_root / ".venv").glob(f"lib/python*/site-packages/{marker}*.dist-info"))
+        out.append(Finding(f"sys.backend.{backend}", PASS, "installed") if found else
+                   Finding(f"sys.backend.{backend}", WARN, "not installed "
                            "(fine if you don't train/serve this backend here)",
-                           f"see docs/training.md — uv sync in {marker.rsplit('/', 1)[0]}"))
+                           f"see docs/training.md — uv sync --all-extras --group {group}"))
     return out
 
 

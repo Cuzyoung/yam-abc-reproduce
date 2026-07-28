@@ -1,7 +1,7 @@
 """ABC (DiT) policy server on the YAM-ABC-Reproduce wire protocol.
 
-Runs in the abc venv. Loads ``SimPolicy`` (abc_minimal) from a checkpoint and
-serves it over the YAM-ABC-Reproduce websocket protocol.
+Needs the `abc-policy` group (uv sync --extra deploy --group abc-policy). Loads
+``SimPolicy`` (abc_minimal) from a checkpoint.
 
 YAM-ABC-Reproduce obs -> ABC mapping:
     images[role] (H,W,3 uint8 RGB) -> transposed to (3,H,W) per camera_keys
@@ -9,16 +9,16 @@ YAM-ABC-Reproduce obs -> ABC mapping:
     prompt                         -> encoded into the CLIP task vector
 
 NOTE on prompt: ABC bakes the instruction into a CLIP task vector at load time
-(``SimPolicy.infer`` ignores ``obs["prompt"]``). The prompt is therefore fixed
-at server launch via --prompt. If you need to switch tasks, restart the server
-(or extend this adapter to re-encode ``self.task_vec`` when the prompt changes).
+(``SimPolicy.infer`` ignores ``obs["prompt"]``), so --prompt is fixed at launch.
+To switch tasks, restart the server -- or re-encode ``self.task_vec`` here.
 
 Response: {"actions": (chunk_length, action_dim) float32}, e.g. (30, 14).
 
-Run (inside third_party/policy/abc, its .venv):
+Run (cd third_party/policy/abc so abc_minimal is importable; python from the repo's .venv):
     python <yam_abc_reproduce>/yam_abc_reproduce/deploy/servers/abc_server.py \
         --checkpoint /path/to/ckpt.pt --prompt "put the bottle in the bin" --port 8300
-Deps in that venv: `pip install websockets` + openpi-client (msgpack_numpy).
+Extra deps: `websockets` + openpi-client (msgpack_numpy) -- the `abc-policy` group has
+neither, so add `--extra deploy` or put openpi-client on PYTHONPATH (see docs/deploy.md).
 """
 
 from __future__ import annotations

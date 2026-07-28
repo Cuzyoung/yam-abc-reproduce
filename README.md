@@ -25,22 +25,70 @@ standard dataset, fine-tune a VLA policy, and run it on the real arms.
 
 ## Install
 
-Clone the repository:
+Clone the repository. All four submodules are **required** and there is never a `uv sync` to
+run *inside* one. `i2rt`, `openpi` (+ `openpi-client`) and `molmoact2/experiments` are
+installed editable from the checkout, so `uv sync` fails outright if those paths are missing;
+`policy/abc` and the `policy/molmoact2` root declare no `[build-system]` and cannot be
+installed, so their extras carry a hand-mirrored copy of their dependency lists and their
+code is run in place from the checkout. All submodule remotes are SSH, so you need a GitHub
+SSH key set up:
 ```bash
 git clone --recurse-submodules git@github.com:i2rt-robotics/yam-abc-reproduce.git
+# already cloned without submodules?
+git submodule update --init --recursive
 ```
 
-Install — for the GUI, collection, review, and connecting to a remote policy server:
+> Note: `git clone --recurse-submodules` prints an error for a nested submodule
+> inside the MolmoAct2/YAM fork (missing URL in its .gitmodules — an upstream
+> bug). It is harmless: everything this repo needs is checked out.
+
+Install — everything except a policy backend:
 ```bash
 cd YAM-ABC-Reproduce
-uv venv --python 3.12 .venv && source .venv/bin/activate
-# YAM-ABC-Reproduce
-uv pip install -e ".[gui,camera,lerobot,deploy,dev]"                 # + [realsense] for RealSense cameras
-uv pip install -e third_party/policy/openpi/packages/openpi-client
-# i2rt
-uv pip install -e third_party/i2rt
+sudo apt install build-essential python3-dev ffmpeg   # i2rt builds ruckig from source; ffmpeg for Review video
+uv sync --all-extras
 sudo bash scripts/setup_can_sudoers.sh   # bring CAN up without a sudo prompt at runtime
 ```
+
+`uv sync` creates `.venv` (Python 3.12, pinned by `.python-version`), installs everything
+from `uv.lock` — including `i2rt` from `third_party/`, which is a base dependency and so is
+always installed — and installs this package editable so the `yam-abc-*` commands work.
+There is no `uv pip install` step.
+
+<a id="extras-table"></a>
+### What to sync for what
+
+Optional features are **extras** and always combine. The four policy backends are
+**dependency-groups** and are mutually exclusive — pick at most one with `--group`.
+
+| Use case | Command |
+|---|---|
+| Collect & Review (station) | `uv sync --extra camera --extra gui` |
+| …plus converting episodes to LeRobot/ABC | `uv sync --extra camera --extra gui --extra convert` |
+| Train, via the GUI (GPU box) | `uv sync --extra gui --extra convert --group <backend>` |
+| Deploy — robot host (client only) | `uv sync --extra camera --extra gui --extra deploy` |
+| Deploy — policy server (GPU box) | `uv sync --extra deploy --group <backend>` |
+| One box that does everything | `uv sync --all-extras --group <backend>` |
+
+`<backend>` is exactly one of `openpi` (π<sub>0</sub>/π<sub>0.5</sub>), `molmoact2-train`, or
+`abc-policy` — see [docs/training.md](docs/training.md). The standalone MolmoAct2 *inference
+server* is `molmoact2`, and it additionally collides with `lerobot`/`convert`
+(`torchvision==0.20.1` vs `>=0.21`), so it needs
+`uv sync --all-extras --no-extra lerobot --no-extra convert --group molmoact2`.
+
+Three things worth knowing:
+
+- **`uv sync` prunes.** The venv is made to match *exactly* what you list, so anything left
+  off the command line is uninstalled — the `--group` included. `--all-extras` covers the
+  extras half in one flag; the backend still has to be repeated each time.
+- **Review needs system `ffmpeg`, not the `convert` extra.** The Review tab shells out to
+  `ffmpeg` to transcode episode video; without it previews are silently black. `convert` is
+  only for building LeRobot/ABC datasets.
+- **`--no-default-groups`** drops the `dev` tools. On a robot host that only teleoperates and
+  talks to a remote policy server, that plus the client extras is the lean install:
+  ```bash
+  uv sync --extra camera --extra gui --extra deploy --no-default-groups
+  ```
 
 Sanity-check a station (read-only; safe during teleop):
 
@@ -48,16 +96,11 @@ Sanity-check a station (read-only; safe during teleop):
 yam-abc-doctor        # CAN naming + bus fingerprints vs config, cameras, GPU, deps
 ```
 
-> Note: `git clone --recurse-submodules` prints an error for a nested submodule
-> inside the MolmoAct2/YAM fork (missing URL in its .gitmodules — an upstream
-> bug). It is harmless: everything this repo needs is checked out.
-
 Optional — use the `yam-abc-*` commands without activating the venv:
 
 ```bash
 bash scripts/install_cli_symlinks.sh   # symlinks them into /usr/local/bin (sudo once)
 ```
-
 
 ## Hardware Setup
 Hardware wiring (CAN buses, udev names, station/camera config, leader calibration) is in
@@ -65,7 +108,7 @@ Hardware wiring (CAN buses, udev names, station/camera config, leader calibratio
 
 ## Quickstart
 
-All `yam_abc_reproduce-*` commands assume the repo venv is active — `cd YAM-ABC-Reproduce && source .venv/bin/activate` first.
+All `yam_abc_reproduce-*` commands assume the repo venv is active — `cd YAM-ABC-Reproduce && source .venv/bin/activate` first. Or skip activation and prefix with `uv run` (e.g. `uv run yam-abc-gui`).
 
 ```bash
 yam-abc-gui          # http://localhost:8042
@@ -73,7 +116,7 @@ yam-abc-gui          # http://localhost:8042
 
 Opens the GUI. **Collect** and **Review** work
 end-to-end — teleoperate, record a few episodes, and inspect them. The **Train** and
-**Deploy** tabs are browsable here; running them for real needs each backend's venv. Full walkthrough: [collect.md](docs/collect.md) → [training.md](docs/training.md) →
+**Deploy** tabs are browsable here; running them for real needs that backend's extra installed. Full walkthrough: [collect.md](docs/collect.md) → [training.md](docs/training.md) →
 [deploy.md](docs/deploy.md).
 
 ## Documentation
@@ -120,18 +163,31 @@ any deploy process immediately. Keep a hardware e-stop within reach, and start e
 rollout with the arms in a safe pose. See the safety notes in each guide.
 
 ## Common Issues
-1. i2rt needs system build tools + ffmpeg (the
-Review tab transcodes episode video with it; without ffmpeg previews are silently black),
-then enable CAN:
+1. i2rt pulls in `ruckig`, which ships no prebuilt wheel and compiles C++ at install time, so
+`uv sync` needs system build tools — on *every* install, since i2rt is a base dependency.
+ffmpeg is separate — the Review tab transcodes episode
+video with it, and without ffmpeg previews are silently black. `linux-headers` is for the CAN
+driver, not the build:
 ```bash
 sudo apt install build-essential python3-dev linux-headers-$(uname -r) ffmpeg
+uv sync --all-extras
 sudo bash scripts/setup_can_sudoers.sh   # bring CAN up without a sudo prompt at runtime
 ```
-ruckig (an i2rt dependency) has no prebuilt wheel; the `[tool.uv]`
-build-constraint in this repo's pyproject makes `uv pip install` compile it
-automatically. Only if you install i2rt with plain pip from elsewhere do you
-need the manual dance (`pip install "scikit-build-core<0.10"` first, then
-`--no-build-isolation`).
+The ruckig build also needs `scikit-build-core<0.10` (newer versions reject its deprecated
+`cmake.targets`). That is pinned declaratively via `[tool.uv] build-constraint-dependencies`
+in `pyproject.toml`, so uv compiles it automatically and there is nothing to install by hand.
+Only if you install i2rt with plain pip from somewhere else do you still need the manual
+dance (`pip install "scikit-build-core<0.10"` first, then `--no-build-isolation`).
+
+2. `uv sync` fails with a missing `third_party/...` path — the submodules aren't checked out.
+uv validates every path dependency on each sync, even when the extra or group using it isn't
+selected, and there are four (`i2rt`, `policy/openpi`, `policy/openpi/packages/openpi-client`,
+`policy/molmoact2/experiments`). Run `git submodule update --init --recursive`.
+
+3. `error: Groups ... are incompatible with the conflicts` — you passed more than one policy
+backend `--group`. Sync one at a time; see [What to sync for what](#extras-table). The variant
+`error: Extra 'lerobot' and group 'molmoact2' are incompatible ...` is the MolmoAct2 inference
+server colliding with LeRobot — add `--no-extra lerobot --no-extra convert`.
 
 ## Acknowledgements
 

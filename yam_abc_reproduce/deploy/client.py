@@ -17,11 +17,25 @@ installable in the YAM-ABC-Reproduce robot-host env.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
+
+
+def _bypass_proxy_for(host: str) -> None:
+    """Exempt the policy server from any proxy set in the environment.
+
+    websockets >= 14 proxies by default and urllib does not exempt loopback, so
+    ``ws://127.0.0.1`` is routed at the proxy and fails as if the server were down. A
+    policy server is always reached directly. Both spellings: either can win urllib's scan.
+    """
+    for var in ("no_proxy", "NO_PROXY"):
+        hosts = [h.strip() for h in os.environ.get(var, "").split(",") if h.strip()]
+        if host not in hosts:
+            os.environ[var] = ",".join([*hosts, host])
 
 
 @runtime_checkable
@@ -64,6 +78,7 @@ class WebsocketPolicyClient:
     ) -> None:
         from openpi_client import websocket_client_policy
 
+        _bypass_proxy_for(host)  # WebsocketClientPolicy passes no proxy=None of its own
         self._client = websocket_client_policy.WebsocketClientPolicy(host, port, api_key)
         self.metadata: dict = self._client.get_server_metadata()
         self.open_loop_horizon = int(open_loop_horizon)

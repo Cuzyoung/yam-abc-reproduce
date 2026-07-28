@@ -367,9 +367,24 @@ def create_app(
 
     # --- policy-server lifecycle helpers -----------------------------------
     def _port_probe(host: str, port: int, timeout: float = 0.6) -> bool:
+        """Is something accepting TCP on host:port?
+
+        Closes politely -- with a real request, and only after reading the reply. A
+        websockets server logs a full handshake-failure traceback for every connection
+        that hangs up early, and this polls every few seconds. Reading matters: hanging
+        up mid-response produces the same traceback.
+        """
         import socket as _socket
         try:
-            with _socket.create_connection((host, port), timeout=timeout):
+            with _socket.create_connection((host, port), timeout=timeout) as s:
+                try:
+                    s.sendall(
+                        b"GET /healthz HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n"
+                        % host.encode()
+                    )
+                    s.recv(1)
+                except OSError:
+                    pass  # listening is all we came to learn; the courtesy is best-effort
                 return True
         except OSError:
             return False
