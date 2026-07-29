@@ -9,7 +9,7 @@ tab shells out to for video previews). Add `--extra convert` if you'll also buil
 datasets here — see [What to sync for what](../README.md#extras-table):
 
 ```bash
-sudo apt install ffmpeg
+sudo apt install build-essential python3-dev ffmpeg   # i2rt compiles ruckig from source
 uv sync --extra camera --extra gui
 yam-abc-gui          # http://localhost:8042 ; the Collect tab opens by default
 ```
@@ -20,15 +20,16 @@ yam-abc-gui          # http://localhost:8042 ; the Collect tab opens by default
 |---|---|
 | **Collect / Train / Deploy / Review** | Switch tabs. |
 | **ARM** | Arm/leader status once live (e.g. `ARM 2` = two follower arms, or the last error). `ARM —` before go-live. |
-| **CAM** | Camera health, e.g. `CAM 3/3` healthy (green) or `CAM 0/3` (red). Click for per-camera detail. |
-| **GPU** | GPU memory used / total (percent) · compute utilization, from `nvidia-smi`. `—` if no GPU. |
+| **CAM** | Camera health, e.g. `CAM 3/3` (all streaming), turning red when any camera is not. Click for per-camera detail, the `/dev/video` holders, a kill button, and **Reset Cameras**. |
+| **GPU** | **GPU 0**'s memory used / total (percent) · compute utilization, from `nvidia-smi`; reads `GPU n/a` when `nvidia-smi` reports nothing (`GPU —` is just the placeholder before the status feed connects). Click it to list the processes holding the card and kill a squatter — that is the recovery path when **Launch Train** or **Start Server** is refused for low free VRAM. |
 | **connecting… / live** | Status-feed websocket state (green dot = connected). |
 
 ## Collect tab
 
 A left **Station** rail (editable config) + a camera **stage** (previews) + the bottom
-**tray** (live controls). Hardware isn't touched until you press **Start Teleop**, so edit
-the rail first.
+**tray** (live controls). The cameras open as soon as the page loads, so previews go live
+immediately; the **robot, CAN buses and leaders** aren't touched until you press **Start
+Teleop**, so edit the rail first.
 
 Typical flow:
 
@@ -42,13 +43,22 @@ Typical flow:
    saved for the current task.
 5. **E-STOP** halts all motion; **Reset Session** → **Start Teleop** to re-arm.
 
-Episodes are saved under `data/episodes/<task>/` in YAM-ABC-Reproduce's default format. Headless
-alternative: `yam-abc-teleop --record "<task>" --seconds 15` records one episode.
+Episodes are saved under `data/episodes/<task-slug>/<YYYYmmdd_HHMMSS>_<id>/` in
+YAM-ABC-Reproduce's default format. The task name is **slugified** — lowercased, spaces and
+punctuation to `_` — so `put the bottle in the bin` becomes `put_the_bottle_in_the_bin`, and
+that slug is what the Train tab's task field and `yam-abc-convert data/episodes/<task>` want.
+
+Headless alternative: `yam-abc-teleop --record "<task>" --seconds 15` records one episode — but
+bring the CAN buses up yourself first (`bash third_party/i2rt/scripts/reset_all_can.sh`), since
+unlike **Start Teleop** it does not reset CAN. Add `--mock` to exercise the path with no
+hardware.
 
 ### Station rail (left)
 
-Edits apply on the next Start Teleop (or Preview); camera edits are saved back to
-`configs/cameras.yaml`.
+Edits apply on the next Start Teleop. **Preview** additionally saves the camera rows back to
+the roster file — whatever `cameras_config:` in the station YAML points at, `configs/cameras.yaml`
+by default (or `--cameras`). Start Teleop applies camera edits for the session only, without
+persisting them.
 
 | Section | Field | What it is |
 |---|---|---|
@@ -56,7 +66,7 @@ Edits apply on the next Start Teleop (or Preview); camera edits are saved back t
 | | gripper | Gripper type for that arm (e.g. `flexible_4310`). |
 | **Controller** | type | Leader type driving a robot (e.g. `passive_gello_left`). **+ Add controller** to pair another leader. |
 | | controls robot | Which follower this leader drives. |
-| **Cameras** | name / type / serial | One row per camera. **+ Add camera** to add; **↻ Detect** rescans connected cameras and fills serials; the trash icon removes a row. |
+| **Cameras** | name / type / serial | One row per camera. **+ Add camera** to add; **↻ Detect** rescans connected cameras and fills serials; the trash icon removes a row. The **name doubles as the camera role** (there is no separate role field), and the role becomes the dataset key — so keep names to `top` / `left` / `right` / `wrist`. Other names produce off-schema keys the LeRobot/ABC converters and the policies won't recognize. |
 | **Output** | format | On-disk recording format (`default`). Conversion to LeRobot/ABC happens later — see [training.md](training.md). |
 | | save_root | Where episodes are written (default `data/episodes`). |
 | **Task** | task name | The episode's label **and** the training prompt. **Required before recording.** |
@@ -71,12 +81,12 @@ Edits apply on the next Start Teleop (or Preview); camera edits are saved back t
 | | trigger bar | The teaching-handle trigger position (gripper open↔closed). |
 | **Episodes** | count | Completed episodes recorded for the current task. |
 | **Setup** | **Preview** | Open the cameras for framing **without** the robot/CAN/teleop. |
-| | **Zero L / Zero R** | Zero the left/right passive-GELLO **leader** at its current pose (writes the encoder EEPROM). Hold the leader at the follower's home pose first; sync is turned off during the write. See [hardware.md](hardware.md#4-leader-zero-calibration). |
+| | **Zero L / Zero R** | Zero the left/right passive-GELLO **leader** at its current pose (writes the encoder EEPROM). Hold the leader at the follower's home pose first. Sync is turned **off** before the write and stays off — press **Start Teleop** again to resume mirroring (no rebuild needed; the zero lives in the encoder EEPROM and takes effect immediately). See [hardware.md](hardware.md#4-leader-zero-calibration). |
 | **Recovery** | **Reset CAN** | Bounce the CAN buses at the OS level — for a wedged/flaky bus. Does not touch the arms. |
 | | **Power Off Arms** | De-energize both follower motors (torque off) — the arms go **limp**, so support them first. |
 | | **Reset Session** | Recover after E-STOP or a failed start without restarting the GUI: stops the loop, releases the arms, and resets CAN so the next Start Teleop rebuilds cleanly. |
-| **Session** | **End Session** | E-stop, stop deploy jobs, and close the GUI service. You must restart `yam-abc-gui` afterward. |
-| — | **E-STOP** | Immediate stop: cease commanding and hold every arm in place (**still powered**). Recover with **Reset Session** → **Start Teleop**. |
+| **Session** | **End Session** | E-stop the arms and stop deploy jobs, releasing the hardware. The GUI itself keeps running — press **Start Teleop** again (after **Reset Session**) to re-arm; no `yam-abc-gui` restart needed. |
+| — | **E-STOP** | Immediate stop: cease commanding and hold every arm in place (**still powered**), and stop any running deploy job. Any episode still recording is **discarded** (the partial folder is deleted), so stop recording first if you want to keep the take. Recover with **Reset Session** → **Start Teleop**. |
 
 > **E-STOP vs Power Off Arms:** E-STOP keeps the motors energized so the arm *holds its
 > pose*; Power Off Arms cuts torque so the arm *goes limp* (and will drop if unsupported).
@@ -94,5 +104,5 @@ implausible actions, and delete bad episodes so they don't reach training.
 | episode list | Click an episode to load it. The trash icon deletes it. |
 | **Play** / scrub / frame counter | Play the synced camera videos, scrub to a frame, and see `frame / total`. |
 | **arm** select | Which arm's joint/gripper curves to plot. |
-| joint plot | Follower joint + gripper trajectories over the episode. |
+| joint plot | The recorded **action** (leader command) per arm joint plus the gripper command, over the episode — axes read `action joints (rad)` / `gripper [0,1]`. Follower state is recorded but not plotted. |
 | flags | Auto-computed quality flags for the episode. |

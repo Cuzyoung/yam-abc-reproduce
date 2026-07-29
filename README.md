@@ -10,6 +10,22 @@ standard dataset, fine-tune a VLA policy, and run it on the real arms.
 - **Train** — policy backends wired in: **π<sub>0</sub> / π<sub>0.5</sub>** (openpi), **MolmoAct2**, and **ABC-DiT**.
 - **Deploy** — one transport-only client + a policy server per backend; swap policies by changing `--host/--port`.
 
+> **Scope: one station, one GPU.** Everything here is validated on a single-GPU station — one
+> box with one NVIDIA card (a 32 GB RTX 5090) doing collect, review, convert, train and serve.
+> Splitting the robot host from the policy server across two machines works and is documented
+> in [deploy.md](docs/deploy.md), but **multi-GPU training is untested**: leave the Train tab's
+> `GPUs` at `1`, and expect one GPU job at a time — see
+> [One GPU at a time](docs/training.md#one-gpu-at-a-time).
+>
+> On a station with more than one card, pin the pipeline to a single GPU **before launching**:
+> `export CUDA_VISIBLE_DEVICES=0` (or any other visible index), then start `yam-abc-gui`. The
+> GUI runs every trainer and policy server as a child process, so they inherit it — which is
+> why it has to be set before the GUI rather than after. Do the same before a bare
+> `yam-abc-deploy` or a hand-run policy server. One caveat: the **GPU** badge and the free-VRAM
+> admission guard shell out to `nvidia-smi`, which ignores `CUDA_VISIBLE_DEVICES` and always
+> reports the *first physical* card — so with a non-zero index, those readouts describe a
+> different GPU than the one your job is on.
+
 ## How it works
 
 ```
@@ -30,17 +46,21 @@ directly under `third_party/policy/` (provenance in `third_party/policy/VERSIONS
 the only submodule is `third_party/i2rt`, and there is never a `uv sync` to run
 *inside* a backend. `i2rt`, `openpi` (+ `openpi-client`) and `molmoact2/experiments`
 are installed editable from the checkout; `policy/abc` and the `policy/molmoact2`
-root declare no `[build-system]` and cannot be installed, so their extras carry a
-hand-mirrored copy of their dependency lists and their code runs in place:
+root declare no `[build-system]` and cannot be installed, so their dependency-groups
+(`abc-policy`, `molmoact2`) carry a hand-mirrored copy of their dependency lists and
+their code runs in place. That submodule's remote is SSH, so you need a GitHub SSH key:
 ```bash
 git clone --recurse-submodules git@github.com:i2rt-robotics/yam-abc-reproduce.git
 # already cloned without the submodule?
 git submodule update --init
 ```
 
-Install — everything except a policy backend:
+Install — everything except a policy backend. The whole flow is driven by
+[uv](https://docs.astral.sh/uv/), so install that first if you don't have it
+(`curl -LsSf https://astral.sh/uv/install.sh | sh`); `uv.lock` needs a reasonably recent
+release — tested on 0.9.x.
 ```bash
-cd YAM-ABC-Reproduce
+cd yam-abc-reproduce
 sudo apt install build-essential python3-dev ffmpeg   # i2rt builds ruckig from source; ffmpeg for Review video
 uv sync --all-extras
 sudo bash scripts/setup_can_sudoers.sh   # bring CAN up without a sudo prompt at runtime
@@ -89,8 +109,15 @@ Three things worth knowing:
 Sanity-check a station (read-only; safe during teleop):
 
 ```bash
-yam-abc-doctor        # CAN naming + bus fingerprints vs config, cameras, GPU, deps
+yam-abc-doctor        # CAN naming/udev + passwordless sudo, per-bus traffic fingerprints vs
+                      # config, RealSense serials, free VRAM (GPU 0), ffmpeg, and which
+                      # policy backend the venv holds.  --no-listen skips the 1s-per-bus
+                      # passive CAN listen; --json for machine-readable output
 ```
+
+Expect two WARN rows under `sys.backend.*`: only one policy backend fits the venv at a time,
+so the two you haven't synced are always reported missing — that's by design, not breakage.
+Exit code is 1 if any row FAILs.
 
 > The policy backends (openpi / molmoact2 / abc) are vendored directly in
 > `third_party/policy/` (see VERSIONS.md there for provenance); the only
@@ -108,7 +135,7 @@ Hardware wiring (CAN buses, udev names, station/camera config, leader calibratio
 
 ## Quickstart
 
-All `yam_abc_reproduce-*` commands assume the repo venv is active — `cd YAM-ABC-Reproduce && source .venv/bin/activate` first. Or skip activation and prefix with `uv run` (e.g. `uv run yam-abc-gui`).
+All `yam-abc-*` commands assume the repo venv is active — `cd yam-abc-reproduce && source .venv/bin/activate` first. Or skip activation and prefix with `uv run` (e.g. `uv run yam-abc-gui`).
 
 ```bash
 yam-abc-gui          # http://localhost:8042
@@ -116,7 +143,7 @@ yam-abc-gui          # http://localhost:8042
 
 Opens the GUI. **Collect** and **Review** work
 end-to-end — teleoperate, record a few episodes, and inspect them. The **Train** and
-**Deploy** tabs are browsable here; running them for real needs that backend's extra installed. Full walkthrough: [collect.md](docs/collect.md) → [training.md](docs/training.md) →
+**Deploy** tabs are browsable here; running them for real needs that backend's dependency-group installed (`uv sync --all-extras --group <backend>`). Full walkthrough: [collect.md](docs/collect.md) → [training.md](docs/training.md) →
 [deploy.md](docs/deploy.md).
 
 ## Documentation
@@ -136,23 +163,25 @@ end-to-end — teleoperate, record a few episodes, and inspect them. The **Train
 | `yam-abc-cameras` | List connected cameras + serials for `configs/cameras.yaml` |
 | `yam-abc-teleop --record "<task>" --seconds 15` | Record one episode headless |
 | `yam-abc-convert <episodes> --to lerobot\|abc --repo-id <name>` | Convert recorded data for training |
-| `yam-abc-viz --repo-id <name> --episode-index 0` | Inspect a LeRobot dataset (Rerun) |
+| `yam-abc-viz --repo-id <name> --episode-index 0` | Inspect a LeRobot dataset (Rerun) — **currently broken** with the locked LeRobot; use the Review tab, see [training.md](docs/training.md) |
 | `yam-abc-deploy --host <ip> --port <p> --prompt "..."` | Run a policy rollout from the terminal |
+| `yam-abc-doctor [--config <yaml>] [--no-listen] [--json]` | Read-only station self-check (CAN / cameras / GPU / deps); exit 1 if any row FAILs |
 
-All commands accept `--mock`.
+`yam-abc-teleop`, `yam-abc-gui` and `yam-abc-deploy` accept `--mock` (mock robot + cameras).
+`yam-abc-cameras`, `yam-abc-convert`, `yam-abc-viz` and `yam-abc-doctor` do not.
 
 ## Project layout
 
 ```
-yam_abc_reproduce/robot/     RobotInterface + yam_adapter (sole i2rt import) + mock
+yam_abc_reproduce/robot/     RobotInterface + yam_adapter/passive_gello (i2rt boundary) + can_bus + mock
 yam_abc_reproduce/camera/    CameraDriver + realsense/decxin drivers + mock + discovery
 yam_abc_reproduce/data/      schema, recorder, formats/{default,lerobot,abc}, visualize
 yam_abc_reproduce/teleop/    ControlLoop (read → act → command → record, e-stop)
 yam_abc_reproduce/deploy/    transport-only client + loop + servers/{openpi,molmoact,abc}
 yam_abc_reproduce/gui/       FastAPI server, session, jobs, camera_hub, builders, static frontend
-scripts/            calibrate_gello, CAN sudoers setup, ABC data-prep helpers
+scripts/            calibrate_gello, CAN setup (sudoers/udev), CLI symlinks, CAN diagnostics, ABC data-prep
 configs/            station_yam.yaml, cameras.yaml
-third_party/        i2rt + policy/{openpi,molmoact2,abc} submodules
+third_party/        i2rt (submodule) + vendored policy/{openpi,molmoact2,abc}
 docs/               setup / training / deploy guides
 ```
 
@@ -179,10 +208,11 @@ in `pyproject.toml`, so uv compiles it automatically and there is nothing to ins
 Only if you install i2rt with plain pip from somewhere else do you still need the manual
 dance (`pip install "scikit-build-core<0.10"` first, then `--no-build-isolation`).
 
-2. `uv sync` fails with a missing `third_party/...` path — the submodules aren't checked out.
-uv validates every path dependency on each sync, even when the extra or group using it isn't
-selected, and there are four (`i2rt`, `policy/openpi`, `policy/openpi/packages/openpi-client`,
-`policy/molmoact2/experiments`). Run `git submodule update --init --recursive`.
+2. `uv sync` fails with a missing `third_party/...` path. uv validates every path dependency on
+each sync, even when the extra or group using it isn't selected, and there are four (`i2rt`,
+`policy/openpi`, `policy/openpi/packages/openpi-client`, `policy/molmoact2/experiments`). Three
+of those are vendored, so they are present in any clone; the one that can genuinely be missing
+is `third_party/i2rt`, the only submodule — run `git submodule update --init`.
 
 3. `error: Groups ... are incompatible with the conflicts` — you passed more than one policy
 backend `--group`. Sync one at a time; see [What to sync for what](#extras-table). The variant
@@ -200,8 +230,7 @@ YAM-ABC-Reproduce stands on excellent open-source work — thanks to their autho
 
 - [LeRobot](https://github.com/huggingface/lerobot) — dataset format and utilities.
 
-Contact [Yihan Zeng](https://hatty-z.github.io/YihanZeng/) if you have questions or suggestions.
-
 ## License
 
-Apache-2.0. i2rt and the policy backends are vendored as submodules under their own licenses.
+Apache-2.0. i2rt is a submodule and the policy backends are vendored under `third_party/`, each
+under its own license.
