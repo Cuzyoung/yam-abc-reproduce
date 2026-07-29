@@ -1,0 +1,19 @@
+# Vendored policy backends
+
+Snapshots vendored from the i2rt-robotics forks (branch `yam-abc`) — plain
+directories, not submodules, per the "current version works; re-vendor on a
+major upstream release" maintenance policy. Nested submodules of the
+upstreams (molmoact2's top-level lerobot/YAM/EVA_DROID, openpi's
+aloha/libero) are examples/reference code the pipeline never imports and are
+intentionally not included (molmoact2 training uses its own in-tree
+`experiments/lerobot`).
+
+| backend | vendored commit | upstream |
+|---|---|---|
+| openpi | 5f3fbb3f2429bc6b1342b1c6502a74113eb28747 | Physical-Intelligence/openpi |
+| molmoact2 | 78b323996d805bf581cbc8359a795cdf758fb304 | allenai/MolmoAct |
+| abc | 282e153055b422d9753400d765b48085cc842746 | amazon-far/abc |
+
+Also intentionally excluded (upstream-.gitignore'd, non-functional): IDE
+settings, lerobot test fixtures (`experiments/lerobot/tests/artifacts/`), and
+demo videos (`abc/assets/*.mp4`).

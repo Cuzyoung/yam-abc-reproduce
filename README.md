@@ -96,6 +96,10 @@ Sanity-check a station (read-only; safe during teleop):
 yam-abc-doctor        # CAN naming + bus fingerprints vs config, cameras, GPU, deps
 ```
 
+> The policy backends (openpi / molmoact2 / abc) are vendored directly in
+> `third_party/policy/` (see VERSIONS.md there for provenance); the only
+> submodule is `third_party/i2rt`.
+
 Optional — use the `yam-abc-*` commands without activating the venv:
 
 ```bash
