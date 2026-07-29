@@ -25,22 +25,18 @@ standard dataset, fine-tune a VLA policy, and run it on the real arms.
 
 ## Install
 
-Clone the repository. All four submodules are **required** and there is never a `uv sync` to
-run *inside* one. `i2rt`, `openpi` (+ `openpi-client`) and `molmoact2/experiments` are
-installed editable from the checkout, so `uv sync` fails outright if those paths are missing;
-`policy/abc` and the `policy/molmoact2` root declare no `[build-system]` and cannot be
-installed, so their extras carry a hand-mirrored copy of their dependency lists and their
-code is run in place from the checkout. All submodule remotes are SSH, so you need a GitHub
-SSH key set up:
+Clone the repository. The policy backends (openpi / molmoact2 / abc) are vendored
+directly under `third_party/policy/` (provenance in `third_party/policy/VERSIONS.md`);
+the only submodule is `third_party/i2rt`, and there is never a `uv sync` to run
+*inside* a backend. `i2rt`, `openpi` (+ `openpi-client`) and `molmoact2/experiments`
+are installed editable from the checkout; `policy/abc` and the `policy/molmoact2`
+root declare no `[build-system]` and cannot be installed, so their extras carry a
+hand-mirrored copy of their dependency lists and their code runs in place:
 ```bash
 git clone --recurse-submodules git@github.com:i2rt-robotics/yam-abc-reproduce.git
-# already cloned without submodules?
-git submodule update --init --recursive
+# already cloned without the submodule?
+git submodule update --init
 ```
-
-> Note: `git clone --recurse-submodules` prints an error for a nested submodule
-> inside the MolmoAct2/YAM fork (missing URL in its .gitmodules — an upstream
-> bug). It is harmless: everything this repo needs is checked out.
 
 Install — everything except a policy backend:
 ```bash
