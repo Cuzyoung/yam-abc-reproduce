@@ -1,6 +1,7 @@
 # Vendored policy backends
 
-Snapshots vendored from the i2rt-robotics forks (branch `yam-abc`) — plain
+Snapshots vendored from the `yam-abc` branches of the private staging forks
+(now archived under github.com/Seagull-Y after serving their purpose) — plain
 directories, not submodules, per the "current version works; re-vendor on a
 major upstream release" maintenance policy. Nested submodules of the
 upstreams (molmoact2's top-level lerobot/YAM/EVA_DROID, openpi's
