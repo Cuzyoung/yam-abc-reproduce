@@ -18,3 +18,18 @@ intentionally not included (molmoact2 training uses its own in-tree
 Also intentionally excluded (upstream-.gitignore'd, non-functional): IDE
 settings, lerobot test fixtures (`experiments/lerobot/tests/artifacts/`), and
 demo videos (`abc/assets/*.mp4`).
+
+## No Git LFS in a vendored snapshot
+
+The first vendoring pass left five files of that excluded fixture set behind as
+Git LFS *pointers* (`experiments/lerobot/tests/artifacts/cameras/`, ~130 bytes
+each) plus lerobot's `.gitattributes` LFS filters. This repo has no LFS store,
+so those pointers named objects no server holds: cloning with git-lfs installed
+failed in the smudge filter, and cloning without it produced text stubs where
+PNGs belonged. The pointers are deleted and that `.gitattributes` now marks the
+same patterns `binary` instead of `filter=lfs ...` -- the one local edit inside
+a vendored tree, kept because re-vendoring must not reintroduce the trap.
+
+So: when re-vendoring, copy from a checkout whose LFS content is either fully
+fetched or fully excluded, never a mix. `tests/test_no_git_lfs.py` fails the
+suite if either half comes back.
