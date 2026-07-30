@@ -15,8 +15,10 @@ document.querySelectorAll(".tabs button").forEach((btn) => {
     document.querySelectorAll(".panel").forEach((p) => p.classList.remove("on"));
     btn.classList.add("on");
     document.querySelector(`.panel[data-panel="${btn.dataset.tab}"]`).classList.add("on");
-    // The control tray belongs to the Collect tab only.
-    $("tray").style.display = btn.dataset.tab === "collect" ? "" : "none";
+    // The control tray + arm telemetry belong to the Collect tab only.
+    const collect = btn.dataset.tab === "collect";
+    $("tray").style.display = collect ? "" : "none";
+    $("armmon").style.display = collect ? "" : "none";
   };
 });
 
@@ -36,16 +38,26 @@ function optionTags(values, selected) {
     })
     .join("");
 }
+// CAN bus picker: choose a detected interface from the shared datalist or type another.
+// Blank means "derive from type"; the placeholder shows the bus that would be opened.
+function channelField(entry) {
+  const dflt = entry.channel_default || "";
+  return `<input class="inp" data-k="channel" list="can-list" value="${entry.channel || ""}"
+    placeholder="${dflt || "(auto)"}"
+    title="CAN bus for this device. Blank = derive from type${dflt ? " (" + dflt + ")" : ""}." />`;
+}
 function robotRow(rb) {
   return `<div class="frow" data-robot>
     <select class="sel" data-k="type">${optionTags(OPTS.robot_type, rb.type)}</select>
     <select class="sel" data-k="gripper">${optionTags(OPTS.gripper, rb.gripper)}</select>
+    ${channelField(rb)}
     <button class="rm" data-rm title="remove row">×</button></div>`;
 }
 function controllerRow(ctrl) {
   return `<div class="frow" data-controller>
     <select class="sel" data-k="type">${optionTags(OPTS.controller_type, ctrl.type)}</select>
     <select class="sel" data-k="controls">${optionTags(OPTS.robot_type, ctrl.controls)}</select>
+    ${channelField(ctrl)}
     <button class="rm" data-rm title="remove row">×</button></div>`;
 }
 // <option> tags for the serial picker: the detected devices, plus the currently
@@ -79,13 +91,14 @@ function renderRail(cfg) {
   const ctrls = (cfg.controllers || []).map(controllerRow).join("");
   const cams = (cfg.cameras || []).map(camRow).join("");
   $("rail-body").innerHTML = `
+    <datalist id="can-list">${optionTags(OPTS.can_channel || [], "")}</datalist>
     <div class="cfg"><h3>Robot</h3>
-      <div class="frow head"><span>type</span><span>gripper</span><span></span></div>
+      <div class="frow head"><span>type</span><span>gripper</span><span>can bus</span><span></span></div>
       <div id="robot-rows">${robots}</div>
       <button class="add" id="add-robot">+ Add robot</button>
     </div>
     <div class="cfg"><h3>Controller</h3>
-      <div class="frow head"><span>type</span><span>controls robot</span><span></span></div>
+      <div class="frow head"><span>type</span><span>controls robot</span><span>can bus</span><span></span></div>
       <div id="ctrl-rows">${ctrls}</div>
       <button class="add" id="add-ctrl">+ Add controller</button>
     </div>
@@ -122,13 +135,17 @@ function renderRail(cfg) {
 
 // Collect the current rail state into the StationForm payload the API expects.
 function gatherForm() {
+  // A blank channel is sent as null, i.e. "derive from type" — not as "".
+  const chan = (r) => r.querySelector("[data-k=channel]").value.trim() || null;
   const robots = [...document.querySelectorAll("#robot-rows [data-robot]")].map((r) => ({
     type: r.querySelector("[data-k=type]").value,
     gripper: r.querySelector("[data-k=gripper]").value,
+    channel: chan(r),
   }));
   const controllers = [...document.querySelectorAll("#ctrl-rows [data-controller]")].map((r) => ({
     type: r.querySelector("[data-k=type]").value,
     controls: r.querySelector("[data-k=controls]").value,
+    channel: chan(r),
   }));
   const cameras = [...document.querySelectorAll("#cam-rows [data-cam]")]
     .map((r) => {
@@ -182,6 +199,100 @@ setInterval(() => {
     img.src = img.dataset.url + (img.dataset.url.includes("?") ? "&" : "?") + "t=" + Date.now();
   });
 }, 200);
+
+// --- per-arm live telemetry --------------------------------------------------
+// One card per driven arm from status.arms (see ControlLoop.joint_snapshot): that leader's
+// own buttons/trigger, follower joints, action sent. Vectors are [arm_0..arm_{n-1}, gripper].
+let armSig = "";
+
+// Joint count from whichever vector has arrived; the YAM default until one does.
+function armVecLen(arms) {
+  for (const a of Object.values(arms || {})) {
+    const v = a.follower || a.leader_raw || a.leader_cmd;
+    if (v && v.length) return v.length;
+  }
+  return 7;
+}
+
+function armCard(name, nJoints) {
+  const heads = Array.from({ length: nJoints }, (_, i) => `<span class="h">J${i}</span>`).join("");
+  const cells = (row, extra = "") =>
+    Array.from(
+      { length: nJoints },
+      (_, i) => `<span class="n ${extra}" data-${row}="${i}">—</span>`
+    ).join("");
+  // label column + one per arm joint + the gripper
+  const cols = `grid-template-columns:2.4rem repeat(${nJoints + 1},1fr)`;
+  return `<div class="armcard" data-arm="${name}">
+    <div class="ahead">
+      <span class="anm">${name}</span>
+      <span class="ind" data-btn="0" title="leader top button (sync)"><i></i>TOP</span>
+      <span class="ind" data-btn="1" title="leader second button (record)"><i></i>2ND</span>
+      <div class="trig" title="leader trigger, normalized (0 closed → 1 open)"><span data-trigfill></span></div>
+      <span class="n tnum" data-trigval>—</span>
+    </div>
+    <div class="jgrid" style="${cols}">
+      <span></span>${heads}<span class="h">GRIP</span>
+      <span class="rl" title="leader encoder angles straight off the bus (rad)">raw</span>${cells("raw")}<span class="n g" data-raw="g">—</span>
+      <span class="rl seam" title="leader angles after this side's joint_signs (rad)">cal</span>${cells("cal", "seam")}<span class="n g seam" data-cal="g">—</span>
+      <span class="rl" title="follower measured position">pos</span>${cells("pos")}<span class="n g" data-pos="g">—</span>
+      <span class="rl act" title="action commanded to this arm">act</span>${cells("act")}<span class="n g" data-act="g">—</span>
+    </div>
+  </div>`;
+}
+
+// Fill one row from a [arm..., gripper] vector; a missing vector blanks the row ("act"
+// while sync is off, raw/cal for a leader with no raw encoders). `normGrip` picks the
+// gripper format: normalized 0..1 (pos/act) vs a trigger angle in rad (raw/cal).
+function setArmRow(card, row, vec, normGrip) {
+  card.querySelectorAll(`[data-${row}]`).forEach((el) => {
+    const key = el.dataset[row];
+    const i = key === "g" ? (vec ? vec.length - 1 : 0) : Number(key);
+    const v = vec ? vec[i] : null;
+    if (v == null) {
+      el.textContent = "—";
+    } else {
+      // radians are signed for column alignment; a normalized gripper is 0..1
+      el.textContent =
+        key === "g" && normGrip
+          ? Number(v).toFixed(2)
+          : (v >= 0 ? "+" : "") + Number(v).toFixed(3);
+    }
+    el.classList.toggle("off", v == null);
+  });
+}
+
+function renderArms(s) {
+  const units = s.units || [];
+  const n = armVecLen(s.arms);
+  const sig = units.join(",") + "|" + n;
+  if (sig !== armSig) {
+    armSig = sig;
+    $("armmon-grid").innerHTML = units.map((u) => armCard(u, n - 1)).join("");
+  }
+  $("armmon-hint").textContent = !units.length
+    ? "no arms — Start Teleop"
+    : s.estopped
+    ? "e-stopped — nothing commanded"
+    : s.teleop_running
+    ? "synced — action is live"
+    : "sync off — pos only, no action sent";
+  for (const u of units) {
+    const card = document.querySelector(`.armcard[data-arm="${u}"]`);
+    if (!card) continue;
+    const a = (s.arms || {})[u] || {};
+    setArmRow(card, "raw", a.leader_raw, false);
+    setArmRow(card, "cal", a.leader_cal, false);
+    setArmRow(card, "pos", a.follower, true);
+    setArmRow(card, "act", a.leader_cmd, true);
+    const btns = a.leader_buttons || [];
+    card.querySelectorAll("[data-btn]").forEach((el) =>
+      el.classList.toggle("on", !!btns[Number(el.dataset.btn)]));
+    const g = a.leader_grip;
+    card.querySelector("[data-trigfill]").style.width = Math.round((Number(g) || 0) * 100) + "%";
+    card.querySelector("[data-trigval]").textContent = g == null ? "—" : Number(g).toFixed(2);
+  }
+}
 
 // --- websocket status feed ---------------------------------------------------
 function connectWS() {
@@ -239,11 +350,14 @@ function connectWS() {
     $("rec-lamp-txt").textContent = rec ? "recording" : "idle";
     $("stage").classList.toggle("rec", rec);
 
-    // teaching-handle indicators: [top, second] buttons + trigger bar
+    // teaching-handle indicators: [top, second] buttons + trigger bar, merged across
+    // arms (any leader fires sync/record). The per-arm panel shows each separately.
     const btn = s.buttons || [false, false];
     $("ind-top").classList.toggle("on", !!btn[0]);
     $("ind-second").classList.toggle("on", !!btn[1]);
     $("trig-fill").style.width = Math.round((Number(s.trigger) || 0) * 100) + "%";
+
+    renderArms(s);
 
     // readouts
     $("eps").textContent = s.episodes_done;
@@ -290,12 +404,14 @@ function updateJobPills(jobs) {
 }
 
 // --- collect controls --------------------------------------------------------
-$("btn-teleop").onclick = () => {
+$("btn-teleop").onclick = async () => {
   // Toggle based on current label (status feed keeps it in sync afterwards).
   const running = $("teleop-label").textContent.startsWith("Stop");
-  if (running) post("/api/collect/stop-teleop");
-  // Starting applies the current Station rail edits before teleop begins.
-  else post("/api/collect/start-teleop", gatherForm());
+  if (running) return post("/api/collect/stop-teleop");
+  // Starting applies the current Station rail edits first; a rejected config (e.g. two
+  // devices on one CAN bus) comes back as {detail}.
+  const r = await post("/api/collect/start-teleop", gatherForm());
+  if (r.detail) toast(`Start Teleop refused: ${r.detail}`, "err");
 };
 $("btn-rec").onclick = () => {
   const recording = $("rec-label").textContent.startsWith("Stop");
@@ -381,7 +497,10 @@ $("reset-session").onclick = async () => {
 // Zero a passive-GELLO leader: confirm (it writes EEPROM), post, report outcome.
 async function zeroGello(side) {
   const ok = confirm(
-    `Hold the ${side.toUpperCase()} GELLO at the follower's HOME pose, then confirm.\n` +
+    `Hold the ${side.toUpperCase()} GELLO at the follower's HOME pose, ` +
+    `with the TRIGGER FULLY RELEASED, then confirm.\n\n` +
+    `The trigger matters: its zero is the released position, and an off-centre ` +
+    `gripper zero makes the gripper stick at one end.\n\n` +
     `This writes the leader's encoder EEPROM (re-zeroable anytime). ` +
     `Sync will be turned off first.`);
   if (!ok) return;

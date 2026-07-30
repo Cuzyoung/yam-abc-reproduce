@@ -21,6 +21,7 @@ from .. import __version__
 from ..config import (
     CAMERA_ROLE_OPTIONS,
     CAMERA_TYPE_OPTIONS,
+    CAN_CHANNEL_OPTIONS,
     CONTROLLER_TYPE_OPTIONS,
     FORMAT_OPTIONS,
     GRIPPER_OPTIONS,
@@ -28,9 +29,12 @@ from ..config import (
     StationConfig,
     apply_station_form,
     build_station_config,
+    controller_channel,
     load_yaml,
+    robot_channel,
     save_cameras_yaml,
 )
+from ..robot.can_bus import list_can_interfaces
 from .jobs import JobManager
 from .schemas import CreateJob, DeployStart, StartRecording, StationForm, ZeroGello
 from .session import CollectSession
@@ -113,9 +117,25 @@ def create_app(
     def config():
         c = session.cfg
         return {
-            "robots": [{"type": r.type, "gripper": r.gripper} for r in c.robot.robots],
+            # `channel` is the operator's override (None = derive from type); `channel_default`
+            # is the bus the type resolves to, shown as the placeholder for a blank field.
+            "robots": [
+                {
+                    "type": r.type,
+                    "gripper": r.gripper,
+                    "channel": r.channel,
+                    "channel_default": robot_channel(r.type),
+                }
+                for r in c.robot.robots
+            ],
             "controllers": [
-                {"type": ct.type, "controls": ct.controls} for ct in c.robot.controllers
+                {
+                    "type": ct.type,
+                    "controls": ct.controls,
+                    "channel": ct.channel,
+                    "channel_default": controller_channel(ct.type),
+                }
+                for ct in c.robot.controllers
             ],
             "cameras": [
                 {"name": cm.name, "role": cm.role, "type": cm.type, "serial": cm.serial}
@@ -134,6 +154,9 @@ def create_app(
                 "camera_type": CAMERA_TYPE_OPTIONS,
                 "camera_role": CAMERA_ROLE_OPTIONS,
                 "data_format": FORMAT_OPTIONS,
+                # CAN interfaces present on this machine, plus the standard udev names so
+                # the picker still works before the buses are up.
+                "can_channel": sorted(set(list_can_interfaces()) | set(CAN_CHANNEL_OPTIONS)),
             },
         }
 
@@ -167,7 +190,10 @@ def create_app(
         # First call goes live: apply the edited rail config, bring CAN up, build
         # devices, enable sync. Subsequent calls just re-enable sync.
         base = base_cfg()
-        cfg_to_use = apply_station_form(base, form.model_dump()) if form is not None else base
+        try:
+            cfg_to_use = apply_station_form(base, form.model_dump()) if form is not None else base
+        except ValueError as e:  # e.g. two devices assigned the same CAN bus
+            raise HTTPException(status_code=400, detail=str(e))
         session.start_teleop(cfg_to_use)
         return session.status()
 

@@ -64,14 +64,18 @@ def load_station(config_path: Path) -> dict:
 def expected_channels(robot_cfg: dict) -> dict[str, str]:
     """{channel_name: kind} from the station config, where kind is 'follower' (motor
     chain) or the controller type prefix ('passive_gello' / 'yam_lead')."""
-    from .config import controller_channel, robot_channel
+    from .config import controller_channel, is_passive_gello, robot_channel
+
+    def _explicit(entry: dict) -> str | None:
+        """Operator-assigned channel override, as in robot_channel_for / controller_channel_for."""
+        return (entry.get("channel") or "").strip() or None
 
     out: dict[str, str] = {}
     for r in robot_cfg.get("robots") or []:
-        out[robot_channel(r["type"])] = "follower"
+        out[_explicit(r) or robot_channel(r["type"])] = "follower"
     for c in robot_cfg.get("controllers") or []:
-        kind = "passive_gello" if str(c["type"]).startswith("passive_gello") else "yam_lead"
-        out[controller_channel(c["type"])] = kind
+        kind = "passive_gello" if is_passive_gello(str(c["type"])) else "yam_lead"
+        out[_explicit(c) or controller_channel(c["type"])] = kind
     return out
 
 

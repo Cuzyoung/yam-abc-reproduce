@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from .camera.interface import CameraDriver, CameraMode
@@ -9,9 +10,11 @@ from .camera.mock_camera import MockCamera
 from .config import (
     RobotUnitConfig,
     StationConfig,
-    controller_channel,
+    controller_channel_for,
+    gello_variant,
     is_passive_gello,
-    robot_channel,
+    leader_joint_signs_for,
+    robot_channel_for,
 )
 from .robot.interface import RobotInterface, TeleopAgent
 from .robot.mock_robot import MockRobot, MockTeleop
@@ -30,6 +33,30 @@ class ArmUnit:
 def _arm_name(robot_type: str) -> str:
     """Schema prefix from a robot type: yam_left -> left, yam_right -> right."""
     return robot_type.replace("yam_lead_", "").replace("yam_", "") or "left"
+
+
+# An unpinned gripper's travel is re-measured on every build by stalling the motor (see
+# ``RobotUnitConfig`` in config.py). The linear/flexible units have a ~6.57 rad motor
+# stroke, so a span this far below it means the sweep stalled early.
+_MIN_PLAUSIBLE_GRIPPER_SPAN = 1.0
+
+
+def _report_gripper_travel(name: str, robot: RobotUnitConfig, limits: list[float] | None) -> None:
+    """Log the ``[closed, open]`` range a follower's gripper ended up with, and warn if it
+    collapsed: the normalized ``[0, 1]`` gripper maps onto exactly this span, so a collapse
+    disables the trigger with nothing else logged."""
+    source = "pinned from config" if robot.gripper_limits else "auto-detected this run"
+    logging.info("%s follower gripper (%s): limits=%s (%s)", name, robot.gripper, limits, source)
+    if limits is None or len(limits) != 2:
+        return
+    span = abs(limits[1] - limits[0])
+    if span < _MIN_PLAUSIBLE_GRIPPER_SPAN:
+        logging.warning(
+            "%s follower gripper travel is only %.3f rad (%s) — the trigger will barely "
+            "move the jaws. Clear the jaws and rebuild to re-measure, or pin a known-good "
+            "`gripper_limits` for this arm; see docs/hardware.md.",
+            name, span, source,
+        )
 
 
 def build_arm_units(cfg: StationConfig, mock: bool = False) -> list[ArmUnit]:
@@ -52,20 +79,22 @@ def build_arm_units(cfg: StationConfig, mock: bool = False) -> list[ArmUnit]:
     from .robot.yam_adapter import YamLeaderArm, YamRobot, YamTeleop
 
     def _build_leader(controller):
-        """Build the right leader driver for the controller. A passive GELLO is a
-        motorless encoder arm (PassiveGelloLeader); a yam_lead_* is a motorized YAM
-        arm read through i2rt (YamLeaderArm)."""
-        channel = controller_channel(controller.type)
+        """Passive GELLO (desk or mobile) -> motorless encoder arm (PassiveGelloLeader);
+        yam_lead_* -> motorized YAM arm read through i2rt (YamLeaderArm)."""
+        channel = controller_channel_for(controller)
         if is_passive_gello(controller.type):
             from .robot.passive_gello import PassiveGelloLeader
 
             grip = cfg.robot.leader_gripper
+            gello_type, side = gello_variant(controller.type)
             # Home zero lives in each encoder's EEPROM (calibrate_gello.py zero)
             return PassiveGelloLeader(
                 channel=channel,
                 num_arm_joints=n,
                 gripper_config=tuple(grip) if grip else (n, 0.7, 0.0),
-                joint_signs=cfg.robot.leader_joint_signs,
+                joint_signs=leader_joint_signs_for(controller, cfg.robot.leader_joint_signs),
+                gello_type=gello_type,
+                side=side,
             )
         return YamLeaderArm(
             channel=channel,
@@ -84,13 +113,15 @@ def build_arm_units(cfg: StationConfig, mock: bool = False) -> list[ArmUnit]:
         passive = is_passive_gello(controller.type)
         try:
             follower = YamRobot(
-                channel=robot_channel(r.type),
+                channel=robot_channel_for(r),
                 gripper_type=r.gripper,
                 num_arm_joints=n,
                 arm_type=cfg.robot.arm_type,
                 ee_mass=cfg.robot.ee_mass,
+                gripper_limits=r.gripper_limits,
             )
             opened.append(follower)
+            _report_gripper_travel(_arm_name(r.type), r, follower.gripper_limits())
             leader = _build_leader(controller)
             opened.append(leader)
         except Exception as exc:
@@ -101,8 +132,8 @@ def build_arm_units(cfg: StationConfig, mock: bool = False) -> list[ArmUnit]:
                     pass
             raise RuntimeError(
                 f"failed to build arm {_arm_name(r.type)!r} "
-                f"(follower={r.type}->{robot_channel(r.type)}, "
-                f"leader={controller.type}->{controller_channel(controller.type)}): {exc}"
+                f"(follower={r.type}->{robot_channel_for(r)}, "
+                f"leader={controller.type}->{controller_channel_for(controller)}): {exc}"
             ) from exc
         # Passive GELLO has no motors: force bilateral off regardless of config.
         kp = 0.0 if passive else cfg.robot.bilateral_kp

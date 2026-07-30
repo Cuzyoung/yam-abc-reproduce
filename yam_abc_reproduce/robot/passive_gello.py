@@ -22,6 +22,26 @@ import numpy as np
 _COUNTS_PER_REV = 4096
 _COUNTS_TO_RAD = 2.0 * math.pi / _COUNTS_PER_REV
 
+# Trigger travel (rad) that maps to fully-closed, capped against the measured
+# ``closed_rad``. Mirrors GRIPPER_RANGE in the fleet's own passive_gello driver.
+GRIPPER_RANGE = 0.67
+
+
+def _normalize_gripper(angle: float, closed_rad: float) -> float:
+    """Trigger angle (rad) -> ``[0, 1]``, 1 = released/open, 0 = fully squeezed/closed.
+
+    Normalizes by distance from zero, as the fleet's driver does, so the desk GELLO's
+    negative-on-squeeze trigger and a mobile one's positive trigger map to the same curve,
+    and the gripper's ``joint_signs`` entry has no effect (a signed mapping would pin one
+    of them to a constant). ``closed_rad`` is the measured full-squeeze angle; only its
+    magnitude is used, capped at ``GRIPPER_RANGE`` so a slightly short squeeze reads closed.
+    """
+    span = min(abs(closed_rad), GRIPPER_RANGE)
+    if span == 0:
+        return 0.0
+    delta = min(abs(angle), span)
+    return 1.0 - delta / span
+
 
 class PassiveGelloLeader:
     """Leader backed by passive CAN joint encoders.
@@ -29,15 +49,18 @@ class PassiveGelloLeader:
     Args:
         channel: CAN interface name (e.g. ``can_lead_l``).
         num_arm_joints: number of arm joints (encoder device ids ``0 .. n-1``).
-        gripper_config: ``(device_id, closed_rad, open_rad)`` for the gripper
-            trigger encoder. ``closed_rad``/``open_rad`` are the joint angles (after
-            sign/offset) at the fully-closed and fully-open trigger positions;
-            they define the normalization to ``[0, 1]`` (0 = closed, 1 = open).
+        gripper_config: ``(device_id, closed_rad, open_rad)`` for the gripper trigger
+            encoder. ``closed_rad`` sets the travel (see ``_normalize_gripper``); released
+            is always 0, so ``open_rad`` is unused and kept only for config compatibility.
         joint_signs: per-joint direction that matches the follower's joint frame,
             applied as ``angle = sign * raw_rad``. Length ``num_arm_joints + 1``
             (arm joints then gripper). Default: ``+1`` for every joint. The home
             zero is stored in each encoder's EEPROM (``calibrate_gello.py zero``),
-            not in software, so there is no offset term.
+            not in software, so there is no offset term. The gripper entry is inert
+            in ``get_state``: normalization keys off ``|angle|``.
+        gello_type: ``"regular"`` (desk) or ``"mobile"``; ``side`` is ``"left"`` or
+            ``"right"`` on a mobile rig. Identification only; the sign table is picked
+            upstream by ``config.leader_joint_signs_for``.
         button_device: device id whose discrete inputs supply the ``[top, second]``
             buttons. Defaults to the gripper device.
         bitrate / bustype: CAN link params (mirrors i2rt's socketcan usage).
@@ -54,6 +77,8 @@ class PassiveGelloLeader:
         num_arm_joints: int = 6,
         gripper_config: Sequence[float] = (6, 0.7, 0.0),
         joint_signs: Sequence[int] | None = None,
+        gello_type: str = "regular",
+        side: str | None = None,
         button_device: int | None = None,
         bitrate: int = 1_000_000,
         bustype: str = "socketcan",
@@ -64,11 +89,12 @@ class PassiveGelloLeader:
         from i2rt.utils.encoder_manager import EncoderCanID, PassiveJointEncoder
 
         self.channel = channel
+        self.gello_type = gello_type
+        self.side = side
         self._n = num_arm_joints
         self._njoints = num_arm_joints + 1  # arm joints + gripper
         self._grip_device = int(gripper_config[0])
         self._grip_closed = float(gripper_config[1])
-        self._grip_open = float(gripper_config[2])
         self._button_device = self._grip_device if button_device is None else int(button_device)
         # Arm encoder device ids are 0 .. n-1; the gripper has its own id.
         self._arm_devices = list(range(self._n))
@@ -164,9 +190,7 @@ class PassiveGelloLeader:
             grip_angle, _ = self._joint_angle(self._grip_device, self._n)
             inputs = self._latest[self._button_device][2]
 
-        span = self._grip_open - self._grip_closed
-        gripper = 0.0 if span == 0 else (grip_angle - self._grip_closed) / span
-        gripper = float(np.clip(gripper, 0.0, 1.0))
+        gripper = _normalize_gripper(grip_angle, self._grip_closed)
         buttons = [bool(inputs & 0x01), bool(inputs & 0x02)]
         return arm, gripper, buttons
 
@@ -187,20 +211,34 @@ class PassiveGelloLeader:
             inputs = self._latest[self._button_device][2]
         return arm, grip, [bool(inputs & 0x01), bool(inputs & 0x02)]
 
+    def leader_angles(self) -> tuple[np.ndarray, np.ndarray]:
+        """``(raw, cal)`` joint vectors in radians, each ``[arm_0..arm_{n-1}, gripper]``.
+
+        ``cal`` is ``sign * raw``. Unlike ``get_state``, the gripper element is an encoder
+        angle, not normalized. Reads only the report cache, so it is safe to call every
+        control tick."""
+        arm_raw, grip_raw, _ = self.raw_angles()
+        raw = np.concatenate([arm_raw, [grip_raw]])
+        return raw, raw * self._signs
+
     def command_arm(self, arm_joints: np.ndarray) -> None:
         """No-op: a passive GELLO has no motors, so bilateral force feedback is
         impossible. Present only to satisfy the leader interface."""
         return None
 
     def hardware_zero(self) -> list[int]:
-        """Set the current pose as the home zero in each arm encoder's EEPROM
-        (i2rt ``reset_zero_position``). 
-        Hold the leader at the pose you want mapped to the follower's home, then call.
-        Returns the arm device ids that were zeroed."""
-        for dev in self._arm_devices:
+        """Set the current pose as the zero in every joint encoder's EEPROM, gripper
+        included (i2rt ``reset_zero_position``). Returns the device ids that were zeroed.
+
+        Hold the leader at the pose you want mapped to the follower's home, with the
+        trigger fully released: the gripper normalizes by distance from zero (see
+        ``_normalize_gripper``), so zero must be the released position, or the trigger
+        reads a constant offset and can stick at one end."""
+        devices = [*self._arm_devices, self._grip_device]
+        for dev in devices:
             self._encoder.reset_zero_position(device=dev)
             time.sleep(0.05)
-        return list(self._arm_devices)
+        return devices
 
     def stop(self) -> None:
         self._running.clear()

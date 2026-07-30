@@ -16,11 +16,13 @@ class ZeroGello(BaseModel):
 class RobotForm(BaseModel):
     type: str = "yam_left"
     gripper: str = "linear_4310"
+    channel: str | None = None  # blank/None = derive the CAN bus from `type`
 
 
 class ControllerForm(BaseModel):
     type: str = "yam_lead_left"
     controls: str = "yam_left"
+    channel: str | None = None  # blank/None = derive the CAN bus from `type`
 
 
 class CameraForm(BaseModel):

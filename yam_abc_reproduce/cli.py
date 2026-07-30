@@ -84,6 +84,8 @@ def viz(argv: list[str] | None = None) -> None:
 
 def gui(argv: list[str] | None = None) -> None:
     """Launch the unified collect/train/deploy GUI."""
+    import logging
+
     import uvicorn
 
     from .config import build_station_config
@@ -97,6 +99,25 @@ def gui(argv: list[str] | None = None) -> None:
     p.add_argument("--port", type=int, default=8042)
     args = p.parse_args(argv)
 
+    # Root logger at INFO so the station's own diagnostics (each follower's resolved gripper
+    # travel, i2rt's gripper calibration) reach the terminal; the default is WARNING, no handler.
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+
     cfg = build_station_config(args.station, args.cameras)
     app = create_app(cfg, mock=args.mock, station_path=args.station, cameras_path=args.cameras)
-    uvicorn.run(app, host=args.host, port=args.port)
+
+    # Silencing uvicorn (below) also drops its "running on ..." banner, so announce the URL
+    # ourselves — on the startup event, which fires only once the port is bound.
+    @app.on_event("startup")
+    def _announce_url() -> None:
+        import socket
+
+        local = "localhost" if args.host in ("0.0.0.0", "::", "") else args.host
+        logging.info("GUI ready — open http://%s:%d in your browser", local, args.port)
+        if args.host in ("0.0.0.0", "::"):
+            # Bound to every interface, so a laptop driving this station can reach it too.
+            logging.info("  from another machine: http://%s:%d", socket.gethostname(), args.port)
+
+    # The access log buries everything else: the GUI re-fetches each camera preview 5x a second.
+    # Uvicorn's dictConfig leaves our root handler alone (disable_existing_loggers=False).
+    uvicorn.run(app, host=args.host, port=args.port, access_log=False, log_level="warning")

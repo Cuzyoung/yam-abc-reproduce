@@ -31,6 +31,14 @@
     <div class="stage" id="stage"></div>
   </div>
 
+  <!-- COLLECT: per-arm live telemetry. Each leader's own buttons and trigger (the tray's
+       are merged across arms), the follower's joints + gripper, and the action sent to that
+       arm. Collapsible so it doesn't eat stage space. -->
+  <details class="armmon" id="armmon" open>
+    <summary>Arms · live joints <span class="hint" id="armmon-hint">idle</span></summary>
+    <div class="armmon-grid" id="armmon-grid"></div>
+  </details>
+
   <div class="tray" id="tray">
     <div class="field">
       <span class="cap">Teleop</span>
@@ -68,8 +76,8 @@
         <span class="cap">Setup</span>
         <div class="controls">
           <button class="btn ghost" id="btn-preview" title="Open cameras for preview (no robot)">Preview</button>
-          <button class="btn ghost" id="zero-l" title="Zero the LEFT passive-GELLO leader at its current pose (writes encoder EEPROM). Hold it at the follower's home first.">Zero L</button>
-          <button class="btn ghost" id="zero-r" title="Zero the RIGHT passive-GELLO leader at its current pose (writes encoder EEPROM). Hold it at the follower's home first.">Zero R</button>
+          <button class="btn ghost" id="zero-l" title="Zero the LEFT passive-GELLO leader's encoders, gripper included (writes encoder EEPROM). Hold it at the follower's home pose with the trigger released.">Zero L</button>
+          <button class="btn ghost" id="zero-r" title="Zero the RIGHT passive-GELLO leader's encoders, gripper included (writes encoder EEPROM). Hold it at the follower's home pose with the trigger released.">Zero R</button>
         </div>
       </div>
       <div class="field">

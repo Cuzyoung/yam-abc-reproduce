@@ -30,8 +30,20 @@ def _denormalize(norm: float, lo: float, hi: float) -> float:
     return float(lo + np.clip(norm, 0.0, 1.0) * (hi - lo))
 
 
-def _build_yam(channel: str, arm_type: str, gripper_type: str, ee_mass: float | None):
-    """Construct an i2rt YAM robot, converting our string config to i2rt enums"""
+def _build_yam(
+    channel: str,
+    arm_type: str,
+    gripper_type: str,
+    ee_mass: float | None,
+    gripper_limits: list[float] | None = None,
+):
+    """Construct an i2rt YAM robot, converting our string config to i2rt enums.
+
+    ``gripper_limits`` becomes i2rt's ``gripper_limits_override``, which pins the gripper's
+    ``[closed, open]`` motor range and sets ``gripper_needs_cal = False``. Left None, a
+    gripper declaring ``needs_calibration`` re-measures the range on every construction.
+    See ``RobotUnitConfig.gripper_limits``.
+    """
     from i2rt.robots.get_robot import get_yam_robot
     from i2rt.robots.utils import ArmType, GripperType
 
@@ -40,6 +52,9 @@ def _build_yam(channel: str, arm_type: str, gripper_type: str, ee_mass: float | 
         arm_type=ArmType.from_string_name(arm_type),
         gripper_type=GripperType.from_string_name(gripper_type),
         ee_mass=ee_mass,
+        gripper_limits_override=(
+            None if gripper_limits is None else np.asarray(gripper_limits, dtype=float)
+        ),
     )
 
 
@@ -53,16 +68,24 @@ class YamRobot(RobotInterface):
         num_arm_joints: int = 6,
         arm_type: str = "yam",
         ee_mass: float | None = None,
+        gripper_limits: list[float] | None = None,
         gripper_raw_open: float = 1.0,
         gripper_raw_closed: float = 0.0,
     ):
-        self._robot = _build_yam(channel, arm_type, gripper_type, ee_mass)
+        self._robot = _build_yam(channel, arm_type, gripper_type, ee_mass, gripper_limits)
         self._n = num_arm_joints
         self._g_open = gripper_raw_open
         self._g_closed = gripper_raw_closed
 
     def num_dofs(self) -> int:
         return self._n + 1
+
+    def gripper_limits(self) -> list[float] | None:
+        """The ``[closed, open]`` gripper motor range i2rt is using: the pinned config
+        value, or what its auto-calibration measured this run. Our normalized ``[0, 1]``
+        gripper spans exactly this range, so a collapsed one means the jaws barely move."""
+        limits = self._robot.get_robot_info().get("gripper_limits")
+        return None if limits is None else [float(x) for x in limits]
 
     def get_joint_pos(self) -> np.ndarray:
         q = np.asarray(self._robot.get_joint_pos(), dtype=np.float64).reshape(-1)
@@ -208,6 +231,13 @@ class YamTeleop(TeleopAgent):
     def read_inputs(self) -> tuple[list[bool], float] | None:
         _, gripper, buttons = self._read_leader()
         return buttons, gripper
+
+    def leader_raw(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """``(raw, cal)`` leader joint angles in radians for the live readout, or None for
+        a leader without a raw readout (``YamLeaderArm`` reports through i2rt, already
+        calibrated)."""
+        angles = getattr(self._leader, "leader_angles", None)
+        return angles() if callable(angles) else None
 
     def engage(self, abort: Event | None = None, steps: int = 33, dt: float = 0.03) -> None:
         """Ease the follower from its current pose to the leader's pose before live

@@ -64,7 +64,7 @@ persisting them.
 |---|---|---|
 | **Robot** | type | Follower arm i2rt type (`yam_left`, `yam_right`, …). **+ Add robot** for a second arm (bimanual). |
 | | gripper | Gripper type for that arm (e.g. `flexible_4310`). |
-| **Controller** | type | Leader type driving a robot (e.g. `passive_gello_left`). **+ Add controller** to pair another leader. |
+| **Controller** | type | Leader type driving a robot (`passive_gello_*` desk GELLO, `mobile_gello_*` mobile rig, `yam_lead_*` motorized). **+ Add controller** to pair another leader. |
 | | controls robot | Which follower this leader drives. |
 | **Cameras** | name / type / serial | One row per camera. **+ Add camera** to add; **↻ Detect** rescans connected cameras and fills serials; the trash icon removes a row. The **name doubles as the camera role** (there is no separate role field), and the role becomes the dataset key — so keep names to `top` / `left` / `right` / `wrist`. Other names produce off-schema keys the LeRobot/ABC converters and the policies won't recognize. |
 | **Output** | format | On-disk recording format (`default`). Conversion to LeRobot/ABC happens later — see [training.md](training.md). |

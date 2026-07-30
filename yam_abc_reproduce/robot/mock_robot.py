@@ -70,5 +70,9 @@ class MockTeleop(TeleopAgent):
         # The mock controller has no physical buttons; sync/record are GUI-driven.
         return None
 
+    def leader_raw(self) -> None:
+        # No encoders to read raw angles from; the trajectory is synthesized.
+        return None
+
     def stop(self) -> None:
         self._robot.stop()

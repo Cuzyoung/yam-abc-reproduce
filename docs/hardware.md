@@ -14,11 +14,13 @@ The YAM arms and passive-GELLO leaders talk over CAN. Bus names must match
 |---|---|---|
 | Left follower | `can_left` | `yam_left` |
 | Right follower | `can_right` | `yam_right` |
-| Left leader | `can_lead_l` | `passive_gello_left` |
-| Right leader | `can_lead_r` | `passive_gello_right` |
+| Left leader | `can_lead_l` | `passive_gello_left` or `mobile_gello_left` |
+| Right leader | `can_lead_r` | `passive_gello_right` or `mobile_gello_right` |
 
 The leaders this station ships are **passive GELLO** arms — motorless CAN encoders that
-broadcast on id `0x50F`. `yam_lead_left` / `yam_lead_right` name a *motorized* YAM leader
+broadcast on id `0x50F`. `mobile_gello_*` is the same hardware on a mobile rig, so it shares
+the driver and buses and differs only in joint directions (see §2).
+`yam_lead_left` / `yam_lead_right` name a *motorized* YAM leader
 instead, and picking them builds the wrong driver: `yam-abc-doctor` then FAILs that bus with
 "config expects motors but the bus carries a GELLO encoder broadcast".
 
@@ -71,6 +73,65 @@ per-joint `leader_joint_signs` and the `leader_gripper` range in `configs/statio
 (Only a motorized `yam_lead_*` leader maps straight through.) CAN channels are derived from
 the type (`yam_left`→`can_left`, `passive_gello_left`→`can_lead_l`).
 
+A desk GELLO's two arms share `leader_joint_signs`. A **mobile GELLO**'s right arm is
+mirrored, so `mobile_gello_left` / `mobile_gello_right` each carry their own signs in code —
+`[-1, 1, 1, 1, -1, -1, -1]` and `[-1, -1, -1, -1, -1, -1, 1]` (arm joints then gripper) —
+which override the station-wide list, since one list can't describe two mirrored arms. Both
+tables are copied verbatim from the fleet's own `passive_gello.py` and must track it. To
+retune one leader, add `joint_signs: [...]` to its `controllers` entry; that wins over both.
+
+### Leader trigger
+
+The trigger is normalized by **distance from zero**, against `min(|closed_rad|, 0.67)`:
+released (`0` rad) is `1.0` open, `|angle|` at the range is `0.0` closed. Two consequences:
+
+- **Trigger direction doesn't matter.** A desk trigger counts negative when squeezed and a
+  mobile one counts positive; both map to the same curve. The gripper element of each
+  `joint_signs` table is therefore inert — which is why the two mobile sides can disagree
+  on it (`-1` vs `+1`) with no effect.
+- `open_rad` in `leader_gripper` is informational only; the released position is always `0`.
+
+A signed mapping would clip whichever direction fell outside the range to a constant, with
+nothing logged. Watch the **RAW** / **CAL** rows in the GUI's per-arm panel to confirm a
+trigger is actually sweeping.
+
+### Follower gripper travel
+
+**Every** YAM gripper type (`flexible_4310`, `linear_4310`, `linear_3507`, `crank_4310`)
+ships `gripper_limits: null` + `needs_calibration: true`, so i2rt re-derives each follower
+gripper's `[closed, open]` motor range **on every build** — it pushes the motor into both
+stops with a test torque and takes the stall positions. The normalized `[0, 1]` trigger is
+then mapped onto exactly that span (`motor_pos = norm * (open - closed) + closed`).
+
+Because it is measured per arm, per run, from wherever the jaws happen to be sitting, two
+arms can disagree. If one gripper's jaws start blocked (holding something, resting closed)
+or the test torque can't overcome its friction, stall detection fires almost immediately,
+the span collapses, and that arm's gripper barely responds to the trigger while the other
+tracks fine. Nothing errors — the mapping just compresses.
+
+Each arm logs what it settled on at startup, and warns when the span is implausibly small
+against the ~6.57 rad motor stroke:
+
+```
+left follower gripper (flexible_4310): limits=[...] (auto-detected this run)
+right follower gripper (flexible_4310): limits=[...] (auto-detected this run)
+WARNING left follower gripper travel is only 0.083 rad ...
+```
+
+If the two spans differ substantially, the narrow one mis-calibrated. Clear the jaws, go
+live again to get a clean measurement, then freeze the good values per arm:
+
+```yaml
+robots:
+  - {type: yam_left,  gripper: flexible_4310, gripper_limits: [<closed>, <open>]}
+  - {type: yam_right, gripper: flexible_4310, gripper_limits: [<closed>, <open>]}
+```
+
+A pinned range skips auto-calibration entirely, so the mapping is identical on every run.
+Re-measure after changing or reseating a gripper — a range measured on one gripper does not
+transfer to another. The GUI rail can't edit these; it carries the pin forward only while
+that arm's gripper type is unchanged.
+
 ## 3. Cameras
 
 List what's connected (each line shows a serial):
@@ -94,7 +155,7 @@ Do this the first time, whenever a leader was moved/re-seated, or if an arm trac
 wrong way.
 
 **Set the home zero** — hold the leader in the pose that should map to the follower's
-home, then:
+home, **with the trigger fully released**, then:
 
 - GUI: **Zero L** / **Zero R**, confirm; **or**
 - Terminal:
@@ -103,16 +164,27 @@ home, then:
   python scripts/calibrate_gello.py zero --controller right
   ```
 
+This zeroes every joint encoder including the gripper's. The trigger has to be released
+because its normalization measures distance from zero (above), so zero *is* released. A
+gripper encoder carrying some other zero reads a constant offset, and once that offset
+exceeds the travel the normalized value sticks at one end permanently — a gripper stuck at
+`0.00` or `1.00` while the other side is fine is almost always this. Confirm with the
+**RAW** row in the per-arm panel: a released trigger should read ≈ `0.000`.
+
 **Check joint direction (optional)** — live readout while you wiggle each joint:
 
 ```bash
 python scripts/calibrate_gello.py monitor --controller left
 ```
 
+The readout uses whichever leader variant that side is configured as, and prints its type
+and resolved signs.
+
 If a follower joint moves the *opposite* way during teleop, flip that joint's sign in
-`configs/station_yam.yaml` (`leader_joint_signs`), then press **Reset Session** and
-**Start Teleop** again (or restart `yam-abc-gui`). Stop/Start Teleop on its own only toggles
-sync — the signs are baked into the leader when it is built, so the old ones survive.
+`configs/station_yam.yaml` (`leader_joint_signs`, or that controller's `joint_signs`), then
+press **Reset Session** and **Start Teleop** again (or restart `yam-abc-gui`). Stop/Start
+Teleop on its own only toggles sync — the signs are baked into the leader when it is built,
+so the old ones survive.
 
 ## 5. Verify teleop
 

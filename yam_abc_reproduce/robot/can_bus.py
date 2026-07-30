@@ -14,6 +14,15 @@ _SCRIPT = (
 )
 
 
+def list_can_interfaces() -> list[str]:
+    """Every CAN interface present on this machine, udev-named or raw (``can_left``,
+    ``can0``, ...). Feeds the GUI's channel pickers."""
+    net = Path("/sys/class/net")
+    if not net.is_dir():
+        return []
+    return sorted(p.name for p in net.iterdir() if p.name.startswith("can"))
+
+
 def check_can_up(channels: list[str], timeout_s: float = 5.0) -> list[str]:
     """Return the subset of ``channels`` that are NOT present-and-up."""
     down: list[str] = []

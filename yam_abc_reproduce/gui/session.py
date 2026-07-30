@@ -22,9 +22,13 @@ from pathlib import Path
 
 from ..camera.worker import CameraWorker
 from ..config import (
+    ControllerConfig,
     StationConfig,
-    controller_channel,
-    robot_channel,
+    controller_channel_for,
+    gello_variant,
+    is_passive_gello,
+    leader_joint_signs_for,
+    robot_channel_for,
 )
 from ..data.recorder import EpisodeRecorder, task_slug
 from ..data.schema import WRITE_COMPLETE_FLAG
@@ -141,7 +145,7 @@ class CollectSession:
             # before i2rt opens them, else fail with a clear message.
             robot_unit = cfg.robot.active_robot()
             controller = cfg.robot.controller_for(robot_unit)
-            needed = [robot_channel(robot_unit.type), controller_channel(controller.type)]
+            needed = [robot_channel_for(robot_unit), controller_channel_for(controller)]
             down = check_can_up(needed)
             if down:
                 raise RuntimeError(
@@ -222,9 +226,9 @@ class CollectSession:
             self.enable_sync()
 
     def zero_gello(self, side: str) -> dict:
-        """Hardware-zero a passive-GELLO leader's arm encoders at its current pose
-        (writes each encoder's EEPROM via i2rt ``reset_zero_position``). Hold the
-        leader at the pose that should map to the follower's home before calling.
+        """Hardware-zero a passive-GELLO leader's joint encoders and gripper at its current
+        pose (writes each encoder's EEPROM via i2rt ``reset_zero_position``). Hold the leader
+        at the pose that should map to the follower's home, with the trigger released.
 
         Safe to run while live: sync is disabled first so the instantaneous
         reported-angle change can't jerk the follower, and the zero (being in
@@ -243,15 +247,24 @@ class CollectSession:
         from ..robot.passive_gello import PassiveGelloLeader
 
         cfg = self.cfg
-        channel = controller_channel(f"passive_gello_{side}")
+        # Use the leader this station has on that side, so its own bus and signs apply: a
+        # mobile GELLO or an assigned channel isn't reachable via the passive_gello_* defaults.
+        controller = next(
+            (c for c in cfg.robot.controllers if is_passive_gello(c.type) and c.type.endswith(side)),
+            ControllerConfig(type=f"passive_gello_{side}"),
+        )
+        channel = controller_channel_for(controller)
         n = cfg.robot.num_arm_joints
         grip = cfg.robot.leader_gripper
+        gello_type, gello_side = gello_variant(controller.type)
         try:
             lead = PassiveGelloLeader(
                 channel=channel,
                 num_arm_joints=n,
                 gripper_config=tuple(grip) if grip else (n, 0.7, 0.0),
-                joint_signs=cfg.robot.leader_joint_signs,
+                joint_signs=leader_joint_signs_for(controller, cfg.robot.leader_joint_signs),
+                gello_type=gello_type,
+                side=gello_side,
             )
         except Exception as e:  # noqa: BLE001 — surface a readable reason to the UI
             return {
@@ -265,7 +278,9 @@ class CollectSession:
             lead.stop()
         return {
             "ok": True,
-            "message": f"zeroed {channel} arm encoders {devices} at current pose",
+            "message": (
+                f"zeroed {channel} encoders {devices} (arm joints + gripper) at current pose"
+            ),
             "devices": devices,
             "sync_disabled": sync_was_on,
         }

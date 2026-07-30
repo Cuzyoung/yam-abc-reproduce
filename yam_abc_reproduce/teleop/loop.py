@@ -59,12 +59,18 @@ class ControlLoop:
         # buttons are live; ``sync_enabled`` gates whether the follower mirrors it
         # (the top button / GUI "Start Teleop" toggle this). See _step.
         self.sync_enabled = False
-        # Latest controller inputs, for the status feed + GUI indicators.
+        # Latest controller inputs, for the status feed + GUI indicators. OR'd across units
+        # (any controller drives sync/record); ``_last_inputs`` keeps each leader's own
+        # reading for the per-arm feed.
         self.buttons: list[bool] = [False, False]
         # Latest per-unit follower observation + leader-derived command, cached each
         # tick so the GUI/debug can read all arms without touching the CAN buses.
         self._last_obs: dict = {}
         self._last_action: dict = {}
+        self._last_inputs: dict[str, tuple[list[bool], float]] = {}
+        # Per-unit (raw, cal) leader joint angles in rad, for the live readout. Only a passive
+        # GELLO has raw encoders to report; None for other leaders.
+        self._last_leader_angles: dict[str, tuple] = {}
         self.trigger: float = 0.0
         # Rising-edge callbacks for the two teaching-handle buttons.
         self.on_sync_button: Callable[[], None] | None = None
@@ -136,11 +142,17 @@ class ControlLoop:
                     top = top or (len(btns) > 0 and bool(btns[0]))
                     second = second or (len(btns) > 1 and bool(btns[1]))
                     self.trigger = trig
+                    self._last_inputs[u.name] = ([bool(b) for b in btns[:2]], float(trig))
+                raw = getattr(u.agent, "leader_raw", None)
+                if callable(raw):
+                    self._last_leader_angles[u.name] = raw()
         self.buttons = [top, second]
         self._handle_button_edges(self.buttons)
         self._last_obs = obs
 
         if self._estopped or not self.sync_enabled:
+            # Drop the cached action; a stale vector reads as a live command in the per-arm feed.
+            self._last_action = {}
             return
         with self._io_lock:
             actions = {u.name: u.agent.act(obs[u.name]) for u in self.units}
@@ -150,9 +162,13 @@ class ControlLoop:
             rec.tick(actions, obs, frames)
 
     def joint_snapshot(self) -> dict:
-        """Per-unit latest follower joint vector and leader-derived command
-        (``[arm..., gripper]`` each), from the tick cache — no CAN reads here.
-        ``leader_cmd`` is None until sync has run at least once."""
+        """Per-unit view of the last tick's cache — no CAN reads. ``follower`` and
+        ``leader_cmd`` are ``[arm..., gripper]``; ``leader_cmd`` is None while the loop
+        isn't commanding (sync off / e-stop). ``leader_buttons``/``leader_grip`` are per
+        leader, unlike the merged ``buttons``/``trigger`` that drive sync/record.
+        ``leader_raw``/``leader_cal`` are encoder angles in rad before and after the
+        leader's sign table (None for a leader with no raw readout); their gripper element
+        is an angle, not the normalized ``leader_grip``."""
         def _vec(a):
             return None if a is None else [round(float(x), 4) for x in list(a)]
 
@@ -163,7 +179,16 @@ class ControlLoop:
             foll = None
             if jp is not None:
                 foll = _vec(jp) + (_vec(gp) or [])
-            out[u.name] = {"follower": foll, "leader_cmd": _vec(self._last_action.get(u.name))}
+            btns, grip = self._last_inputs.get(u.name, (None, None))
+            raw, cal = self._last_leader_angles.get(u.name) or (None, None)
+            out[u.name] = {
+                "follower": foll,
+                "leader_cmd": _vec(self._last_action.get(u.name)),
+                "leader_buttons": (list(btns) if btns is not None else None),
+                "leader_grip": (round(grip, 4) if grip is not None else None),
+                "leader_raw": _vec(raw),
+                "leader_cal": _vec(cal),
+            }
         return out
 
     def _sleep_to_rate(self, t0: float) -> None:

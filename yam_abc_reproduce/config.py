@@ -19,6 +19,8 @@ CONTROLLER_TYPE_OPTIONS = [
     "yam_lead_right",
     "passive_gello_left",
     "passive_gello_right",
+    "mobile_gello_left",
+    "mobile_gello_right",
 ]
 ROBOT_TYPE_OPTIONS = ["yam_left", "yam_right"]
 GRIPPER_OPTIONS = ["linear_4310", "linear_3507", "crank_4310", "flexible_4310"]
@@ -36,21 +38,96 @@ FORMAT_OPTIONS = ["default"]
 _CONTROLLER_CHANNELS = {
     "yam_lead_left": "can_lead_l",
     "yam_lead_right": "can_lead_r",
-    # Passive GELLO leaders reuse the same leader CAN buses.
+    # Passive GELLO leaders (desk or mobile) reuse the same leader CAN buses.
     "passive_gello_left": "can_lead_l",
     "passive_gello_right": "can_lead_r",
+    "mobile_gello_left": "can_lead_l",
+    "mobile_gello_right": "can_lead_r",
 }
 _ROBOT_CHANNELS = {"yam_left": "can_left", "yam_right": "can_right"}
+
+# Passive-GELLO joint directions (arm joints then gripper), copied from
+# common/hardware/src/common_hardware/robots/passive_gello.py (lab42); keep them in
+# lockstep with its _REGULAR_JOINT_SIGNS / _MOBILE_JOINT_SIGNS. A desk GELLO's two arms
+# share one table; the mobile rig's right arm is mirrored, so each side has its own.
+# The gripper element is inert: the trigger normalizes by |angle| (see
+# passive_gello._normalize_gripper).
+_REGULAR_JOINT_SIGNS = [-1, -1, 1, 1, -1, -1, 1]
+_MOBILE_JOINT_SIGNS = {
+    "left": [-1, 1, 1, 1, -1, -1, -1],
+    "right": [-1, -1, -1, -1, -1, -1, 1],
+}
+
+
+# Standard udev channel names, offered in the GUI's channel pickers alongside whatever
+# CAN interfaces are actually up on the station (see can_bus.list_can_interfaces).
+CAN_CHANNEL_OPTIONS = ["can_left", "can_right", "can_lead_l", "can_lead_r"]
 
 
 def controller_channel(controller_type: str) -> str:
     return _CONTROLLER_CHANNELS.get(controller_type, "can_lead_l")
 
 
+def controller_channel_for(controller: ControllerConfig) -> str:
+    """The leader's explicit ``channel``, else the type-derived default."""
+    return (controller.channel or "").strip() or controller_channel(controller.type)
+
+
+def robot_channel_for(robot: RobotUnitConfig) -> str:
+    """The follower's explicit ``channel``, else the type-derived default."""
+    return (robot.channel or "").strip() or robot_channel(robot.type)
+
+
+def check_channel_conflicts(
+    robots: list[RobotUnitConfig], controllers: list[ControllerConfig]
+) -> None:
+    """Raise if two devices resolve to the same CAN bus. Each device opens its own
+    ``can.interface.Bus``, so a collision surfaces as intermittent dropped frames
+    rather than a clean failure."""
+    used: dict[str, list[str]] = {}
+    for r in robots:
+        used.setdefault(robot_channel_for(r), []).append(f"robot {r.type}")
+    for c in controllers:
+        used.setdefault(controller_channel_for(c), []).append(f"controller {c.type}")
+    clashes = {ch: who for ch, who in used.items() if len(who) > 1}
+    if clashes:
+        detail = "; ".join(f"{ch} <- {', '.join(who)}" for ch, who in sorted(clashes.items()))
+        raise ValueError(
+            f"CAN channel assigned to more than one device ({detail}). "
+            f"Give each robot and controller its own bus."
+        )
+
+
 def is_passive_gello(controller_type: str) -> bool:
     """Whether a controller type is a passive-encoder GELLO (no motors) rather
-    than a motorized YAM lead arm. Drives which leader driver is built."""
-    return controller_type.startswith("passive_gello")
+    than a motorized YAM lead arm. Drives which leader driver is built. Both the
+    desk (``passive_gello_*``) and mobile (``mobile_gello_*``) GELLOs are passive."""
+    return controller_type.startswith(("passive_gello", "mobile_gello"))
+
+
+def gello_variant(controller_type: str) -> tuple[str, str | None]:
+    """``(gello_type, side)`` for a passive-GELLO controller type, mirroring the fleet
+    driver's ``--type``/``--side``: ``("mobile", "left"|"right")`` for a mobile rig,
+    ``("regular", None)`` for a desk GELLO."""
+    if controller_type.startswith("mobile_gello"):
+        return "mobile", ("right" if controller_type.endswith("right") else "left")
+    return "regular", None
+
+
+def leader_joint_signs_for(
+    controller: ControllerConfig, station_signs: list[int] | None
+) -> list[int] | None:
+    """Per-joint directions for one leader: the controller's own ``joint_signs`` first,
+    then the station-wide ``leader_joint_signs``, then the variant's built-in table. A
+    mobile rig inverts the last two: its sides need different tables, which one
+    station-wide list can't express, so ``_MOBILE_JOINT_SIGNS`` wins over
+    ``station_signs``."""
+    if controller.joint_signs:
+        return list(controller.joint_signs)
+    gello_type, side = gello_variant(controller.type)
+    if gello_type == "mobile":
+        return list(_MOBILE_JOINT_SIGNS[side])
+    return station_signs if station_signs else list(_REGULAR_JOINT_SIGNS)
 
 
 def robot_channel(robot_type: str) -> str:
@@ -65,20 +142,35 @@ def _from_dict(cls, data: dict[str, Any]):
 
 @dataclass
 class RobotUnitConfig:
-    """A follower robot arm and the gripper mounted on it. Its CAN channel is
-    derived from ``type`` via ``robot_channel``."""
+    """A follower robot arm and the gripper mounted on it.
+
+    ``channel`` overrides the CAN bus derived from ``type`` (see ``robot_channel_for``);
+    unset keeps the udev default. ``gripper_limits`` pins this arm's gripper
+    ``[closed, open]`` motor range (rad). Left unset, i2rt re-measures it on every build
+    by driving the motor into both stops (``needs_calibration``), and a blocked or stiff
+    gripper measures a collapsed span that maps the whole trigger travel onto almost no
+    motion. Pin it to keep the travel repeatable; see ``docs/hardware.md``.
+    """
 
     type: str = "yam_left"
     gripper: str = "linear_4310"
+    gripper_limits: list[float] | None = None
+    channel: str | None = None
 
 
 @dataclass
 class ControllerConfig:
     """A teleop controller (leader / teaching arm) and the robot it controls
-    (by robot ``type``). Its CAN channel is derived from ``type``."""
+    (by robot ``type``).
+
+    ``channel`` overrides the CAN bus derived from ``type`` (see ``controller_channel_for``);
+    ``joint_signs`` overrides this leader's directions (see ``leader_joint_signs_for``).
+    """
 
     type: str = "yam_lead_left"
     controls: str = "yam_left"
+    joint_signs: list[int] | None = None
+    channel: str | None = None
 
 
 def _default_robots() -> list[RobotUnitConfig]:
@@ -110,10 +202,11 @@ class RobotConfig:
     # gravity comp; >0 commands the leader toward the follower pose for haptics).
     # Ignored for passive-GELLO leaders, which have no motors to drive.
     bilateral_kp: float = 0.0
-    # Passive-GELLO leader calibration (used only when the controller type is a
-    # ``passive_gello_*``). Arm encoders are device ids 0..num_arm_joints-1; the
-    # gripper is a separate encoder. ``leader_joint_signs`` has length
-    # num_arm_joints+1 (arm joints then gripper), applied as ``angle = sign*raw``.
+    # Passive-GELLO leader calibration (used only for a passive-GELLO controller
+    # type). Arm encoders are device ids 0..num_arm_joints-1; the gripper is a
+    # separate encoder. ``leader_joint_signs`` has length num_arm_joints+1 (arm
+    # joints then gripper), applied as ``angle = sign*raw``. It is the station-wide
+    # default; ``leader_joint_signs_for`` resolves the per-leader override.
     # The home zero is stored in each encoder's EEPROM (``calibrate_gello.py zero``),
     # so there is no software offset. ``leader_gripper`` is
     # ``[device_id, closed_rad, open_rad]``.
@@ -182,6 +275,7 @@ def build_station_config(
     _dups = sorted({t for t in _types if _types.count(t) > 1})
     if _dups:
         raise ValueError(f"duplicate robot type(s) {_dups} in config; each robot needs a distinct type")
+    check_channel_conflicts(robot.robots, robot.controllers)
 
     cam_dicts = raw.get("cameras")
     if not cam_dicts:
@@ -217,22 +311,42 @@ def apply_station_form(base: StationConfig, form: dict[str, Any]) -> StationConf
 
     robots = form.get("robots") or []
     if robots:
-        cfg.robot.robots = [
-            RobotUnitConfig(
-                type=r.get("type", "yam_left"), gripper=r.get("gripper", "linear_4310")
+        # The rail doesn't expose gripper_limits, so carry the base config's pin, but
+        # only while the gripper type is unchanged: another gripper's range silently
+        # mis-maps the trigger travel (same reasoning as camera serials below).
+        base_robots = {rb.type: rb for rb in base.robot.robots}
+        new_robots = []
+        for r in robots:
+            rtype = r.get("type", "yam_left")
+            gripper = r.get("gripper", "linear_4310")
+            prev = base_robots.get(rtype)
+            new_robots.append(
+                RobotUnitConfig(
+                    type=rtype,
+                    gripper=gripper,
+                    gripper_limits=(prev.gripper_limits if (prev and prev.gripper == gripper) else None),
+                    # The rail edits this one, so blank means "back to the type default".
+                    channel=(r.get("channel") or "").strip() or None,
+                )
             )
-            for r in robots
-        ]
+        cfg.robot.robots = new_robots
 
     controllers = form.get("controllers") or []
     if controllers:
+        # The rail doesn't expose joint_signs, so carry the base config's override by type.
+        base_signs = {c.type: c.joint_signs for c in base.robot.controllers}
         cfg.robot.controllers = [
             ControllerConfig(
                 type=c.get("type", "yam_lead_left"),
                 controls=c.get("controls", "yam_left"),
+                joint_signs=base_signs.get(c.get("type", "yam_lead_left")),
+                channel=(c.get("channel") or "").strip() or None,
             )
             for c in controllers
         ]
+
+    # The rail can reassign buses, so re-check before the session tries to open them.
+    check_channel_conflicts(cfg.robot.robots, cfg.robot.controllers)
 
     cams = form.get("cameras")
     if cams is not None:
