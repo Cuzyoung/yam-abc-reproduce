@@ -97,7 +97,7 @@ group is currently synced.
 | dataset / task | The LeRobot repo-id to train on (for `abc` this field is vestigial — it uses the prepared cache, see below). |
 | run name | Names the output run/checkpoint directory. |
 | batch / GPU | Per-GPU batch size. |
-| GPUs | Number of GPUs **in this machine** — single-node only (`torchrun --standalone` for molmoact2/abc, JAX FSDP `--fsdp-devices` for π<sub>0</sub>/π<sub>0.5</sub>; there is no multi-node path). **Leave at `1`** — see [One GPU at a time](#one-gpu-at-a-time). `batch / GPU` × `GPUs` is the global batch. |
+| GPUs | Number of GPUs **in this machine** — single-node only (`torchrun --standalone` for molmoact2/abc, JAX FSDP `--fsdp-devices` for π<sub>0</sub>/π<sub>0.5</sub>; there is no multi-node path). The job is confined to exactly this many cards via `CUDA_VISIBLE_DEVICES`, picked by free VRAM at launch; asking for more than are available is refused before the job starts. **Leave at `1`** — see [One GPU at a time](#one-gpu-at-a-time). `batch / GPU` × `GPUs` is the global batch. |
 | steps | Total training steps. |
 | save every | Checkpoint interval (steps). |
 
@@ -139,19 +139,29 @@ This pipeline is only validated on a **single-GPU station** — one box, one NVI
   single-node regardless — nothing sets `MASTER_ADDR`/`rdzv`, so "more GPUs" always means more
   cards in *this* machine. The defaults above are what fits one card: molmoact2 only trains
   comfortably in `action_expert_only` (frozen VLM, ~8 GB peak); `lora` needs ~30.7 GB and OOMs
-  with no headroom, and `fft` needs more still.
-- **Pin the card on a multi-GPU box.** `export CUDA_VISIBLE_DEVICES=0` (or another visible
-  index) *before* starting `yam-abc-gui` — jobs are launched as child processes and inherit the
-  GUI's environment, so setting it afterwards has no effect on an already-running GUI. Note
-  that `nvidia-smi` ignores the variable, so the badge and the guard below keep reporting the
-  first physical card.
-- **One GPU job at a time.** Both **Launch Train** and **Start Server** are refused with
-  `only <N> MiB GPU memory free — another process is holding the GPU` whenever the card has
-  less than **8000 MiB free**, and every check in the product reads **GPU 0 only**. Since the
-  openpi trainer *and* the openpi server each reserve ~90% of the card
-  (`XLA_PYTHON_CLIENT_MEM_FRACTION=0.9`), a policy server left running will block the next
-  training launch. Press **Stop Server** first, or click the **GPU** badge and kill the
-  squatting pid.
+  with no headroom, and `fft` needs more still. A value above `1` now genuinely hands the job
+  that many cards — it used to only resize the batch and the mesh while every card stayed open
+  — so treat it as an unvalidated path, not an inert one.
+- **The card is picked for you; `CUDA_VISIBLE_DEVICES` says which ones are on offer.** Each
+  job exports `CUDA_VISIBLE_DEVICES` for the `GPUs` cards with the most free VRAM at launch
+  (plus `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so those indices mean the same thing to CUDA as they
+  do to `nvidia-smi`), and echoes `[yam-abc] pinned to GPU(s) …` as its first log line. Export
+  `CUDA_VISIBLE_DEVICES=2,5` *before* starting `yam-abc-gui` to restrict it to a subset — jobs
+  inherit the GUI's environment, so setting it afterwards has no effect on a running GUI, and
+  that list is a ceiling the picker never reaches outside of. With `2,5` set, `GPUs: 1` runs
+  on whichever of the two is freer and `GPUs: 4` is refused with
+  `only 2 GPU(s) are available to this GUI`. Policy servers have no `GPUs` field and always
+  take one card, the freest. Note that `nvidia-smi` ignores the variable, so the **GPU** badge
+  keeps reporting the first physical card even when your job is on another one.
+- **One GPU job per card.** Both **Launch Train** and **Start Server** are refused with
+  `no GPU has 8000 MiB free (most free: <N> MiB)` when *no* card has **8000 MiB free**. Since
+  the openpi trainer *and* the openpi server each reserve ~90% of the card they are pinned to
+  (`XLA_PYTHON_CLIENT_MEM_FRACTION=0.9`), on a single-GPU station a policy server left running
+  still blocks the next training launch: press **Stop Server** first, or click the **GPU**
+  badge and kill the squatting pid. One caveat on a multi-GPU box — two jobs started within a
+  few seconds of each other can both pick the same card, because the first has not allocated
+  yet. Wait for `pinned to GPU(s) …` and the memory to show up in `nvidia-smi` before starting
+  the second.
 
 ### π<sub>0</sub> / π<sub>0.5</sub> (openpi)
 
@@ -180,6 +190,17 @@ ABC does **not** read the raw dataset at train time — it reads a prepared cach
 `--cache-root=data/abc_cache --mixture-preset=yam_abc`, which reads `{train_real,val_real}/` +
 `norm_stats.json`. (`yam_abc` is the real preset name — the only other accepted values are the
 legacy alias `freemani` and upstream's `bottles`, which also demands sim data.)
+
+So the cache is the one prerequisite the Train form cannot show you — which is why the tab
+carries a note about it, and why **Launch Train** is refused outright when it is missing,
+naming the three paths and the steps below. Run `train.py` by hand without it and you get the
+unfiltered version instead, from `validate_train_config`, after `torchrun` has already started
+every rank and buried under a `ChildFailedError`:
+
+```
+ValueError: Invalid training config:
+  - missing required paths: data/abc_cache/norm_stats.json, data/abc_cache/train_real, data/abc_cache/val_real
+```
 
 Build that cache before training. Step 2 re-encodes every camera stream, so it needs system
 **ffmpeg + ffprobe** (`sudo apt install ffmpeg`):

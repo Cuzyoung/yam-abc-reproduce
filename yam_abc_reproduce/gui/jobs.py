@@ -10,6 +10,7 @@ import re
 import signal
 import subprocess
 import threading
+import time
 from dataclasses import dataclass, field
 
 from .builders import build_command
@@ -78,8 +79,13 @@ class Job:
     logs: list[str] = field(default_factory=list)
     log_dropped: int = 0  # lines front-trimmed from logs; keeps `since` cursors valid
     metrics: list[dict] = field(default_factory=list)  # parsed @metric points
+    started: float = 0.0    # launch time; convert progress derives its rate from this
     _proc: subprocess.Popen | None = None
     _thread: threading.Thread | None = None
+
+    @property
+    def pid(self) -> int | None:
+        return self._proc.pid if self._proc else None
 
     def summary(self) -> dict:
         last = self.metrics[-1] if self.metrics else None
@@ -118,6 +124,7 @@ class JobManager:
             start_new_session=True,
         )
         job._proc = proc
+        job.started = time.time()
         job.status = "running"
         job._thread = threading.Thread(target=self._pump, args=(job,), daemon=True)
         job._thread.start()

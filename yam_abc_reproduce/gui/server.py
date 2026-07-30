@@ -35,6 +35,7 @@ from ..config import (
     save_cameras_yaml,
 )
 from ..robot.can_bus import list_can_interfaces
+from . import convert_progress, gpus
 from .jobs import JobManager
 from .schemas import CreateJob, DeployStart, StartRecording, StationForm, ZeroGello
 from .session import CollectSession
@@ -386,9 +387,10 @@ def create_app(
     # --- train field schema (drives the adaptive Train form) --------------
     @app.get("/api/train/fields")
     def train_fields(backend: str = "pi0"):
-        from .train_schema import BACKENDS, fields_for
+        from .train_schema import BACKENDS, fields_for, note_for
 
-        return {"backends": BACKENDS, "backend": backend, "fields": fields_for(backend)}
+        return {"backends": BACKENDS, "backend": backend, "fields": fields_for(backend),
+                "note": note_for(backend)}
 
 
     # --- policy-server lifecycle helpers -----------------------------------
@@ -436,16 +438,6 @@ def create_app(
                 return pid, cmd
         return None, None
 
-    def _gpu_free_mib():
-        import subprocess as _sp
-        try:
-            out = _sp.run(["nvidia-smi", "--query-gpu=memory.free",
-                           "--format=csv,noheader,nounits"],
-                          capture_output=True, text=True, timeout=3).stdout.strip().splitlines()
-            return int(out[0]) if out else None
-        except Exception:
-            return None
-
     # --- jobs (train / deploy) ----------------------------------------
     @app.post("/api/jobs")
     def create_job(body: CreateJob):
@@ -475,13 +467,23 @@ def create_app(
                     "already be running. Click Stop Server to kill it, or just "
                     "Load & Run against the existing one."))
         if body.kind in ("deploy", "train"):
-            free = _gpu_free_mib()
+            # Ask whether *any* card can take the job, not whether card 0 can: builders.py
+            # pins the job to the freest one, so guarding card 0 would refuse a launch in
+            # exactly the case the auto-pick exists for.
+            free = gpus.most_free_mib()
             if free is not None and free < 8000:
                 raise HTTPException(status_code=409, detail=(
-                    f"only {free} MiB GPU memory free -- another process is "
-                    "holding the GPU (click the GPU badge to inspect/kill it). "
-                    "Free it first or the model load will OOM."))
-        job = jobs.launch(body.kind, body.params)
+                    f"no GPU has 8000 MiB free (most free: {free} MiB) -- another process is "
+                    "holding every card (click the GPU badge to inspect/kill it). "
+                    "Free one first or the model load will OOM."))
+        try:
+            job = jobs.launch(body.kind, body.params)
+        except ValueError as e:
+            # Builder refusals: missing dataset, backend not installed, more GPUs than exist.
+            # These have to be an HTTPException -- app.js reads `detail` off the JSON body,
+            # and an uncaught ValueError is a text/plain 500 whose r.json() rejects, so the
+            # Launch button would just do nothing.
+            raise HTTPException(status_code=400, detail=str(e)) from e
         return job.summary()
 
     @app.get("/api/deploy/server-status")
@@ -553,6 +555,20 @@ def create_app(
     def job_metrics(job_id: str, since: int = 0):
         pts, cursor = jobs.metrics(job_id, since)
         return {"points": pts, "cursor": cursor}
+
+    @app.get("/api/jobs/{job_id}/convert-progress")
+    def job_convert_progress(job_id: str):
+        """Live progress for a convert job, read off the files it writes.
+
+        yam-abc-convert emits no @metric lines, so the Train tab's progress bar has nothing
+        to draw from during a conversion -- this fills that gap. Cheap enough to poll at 1 Hz:
+        one small read per source episode, one info.json, and the kernel's own write counters.
+        No du over the staging tree, which holds tens of thousands of PNGs mid-episode.
+        """
+        job = jobs.get(job_id)
+        if job is None or job.kind != "convert":
+            raise HTTPException(status_code=404, detail=f"no convert job {job_id!r}")
+        return convert_progress.snapshot(job.params, job.pid, job.started)
 
     @app.post("/api/jobs/{job_id}/stop")
     def stop_job(job_id: str):

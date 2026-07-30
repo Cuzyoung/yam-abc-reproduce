@@ -16,6 +16,8 @@ from __future__ import annotations
 import shlex
 from pathlib import Path
 
+from . import gpus as _gpus  # aliased: the builders' own `gpus` is the requested card count
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _OPENPI = _REPO_ROOT / "third_party" / "policy" / "openpi"
 _MOLMOACT = _REPO_ROOT / "third_party" / "policy" / "molmoact2"
@@ -90,6 +92,10 @@ def _train_openpi(p: dict, cfg: str) -> tuple[list[str], str]:
     bpg = _int(p.get("batch_per_gpu"), 16)
     steps = _int(p.get("steps"), 30000)
     resume = " --resume" if p.get("resume") else ""
+    # openpi rejects --resume together with --overwrite (TrainConfig.__post_init__), and
+    # without either one it aborts on an existing exp-name dir (initialize_checkpoint_dir),
+    # so exactly one of them has to be passed.
+    overwrite = "" if resume else " --overwrite"
     sc = (p.get("start_checkpoint") or "").strip()
     base = f" --weight-loader.params-path={shlex.quote(sc)}" if sc else ""
     # Arm count (2 = bimanual 14-D default, 1 = single-arm 7-D): must match between the
@@ -101,10 +107,17 @@ def _train_openpi(p: dict, cfg: str) -> tuple[list[str], str]:
     # PATH does still need the venv's bin, for one thing we cannot address by absolute path:
     # openpi's maybe_download() locates gsutil (the `openpi` group installs it) with
     # shutil.which(), and the job only inherits whatever PATH launched the GUI.
+    # CUDA_VISIBLE_DEVICES has to live in this shared export rather than on the train.py line
+    # below: compute_norm_stats.py initialises JAX too, and would otherwise still open every
+    # card on the box. Pinned to `gpus` cards, the mesh becomes (1, fsdp_devices) -- pure FSDP
+    # over exactly what was asked for, instead of (device_count, 1) over the whole machine.
+    devices = _gpus.pick(gpus)
     script = (
-        f"cd {_OPENPI} && export HF_LEROBOT_HOME={_LEROBOT_HOME} HF_HUB_OFFLINE=1 "
+        f"cd {_OPENPI} && export CUDA_VISIBLE_DEVICES={devices} {_gpus.DEVICE_ORDER} "
+        f"HF_LEROBOT_HOME={_LEROBOT_HOME} HF_HUB_OFFLINE=1 "
         f"{_FSSPEC_GS_TRUST_ENV} PATH={_VENV}/bin:$PATH && "
-        f"echo '[yam-abc] computing norm stats for {ds} (a few min; tqdm may not stream)...' && "
+        f"echo '[yam-abc] pinned to GPU(s) {devices}; computing norm stats for {ds} "
+        f"(a few min; tqdm may not stream)...' && "
         f"{_PY} scripts/compute_norm_stats.py --config-name {cfg} --repo-id {ds} --num-arms {arms} && "
         f"echo '[yam-abc] launching train.py — JAX compile + weight load first; first loss line can take 5-15 min...' && "
         f"XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 {_PY} scripts/train.py {cfg} "
@@ -113,7 +126,7 @@ def _train_openpi(p: dict, cfg: str) -> tuple[list[str], str]:
         f"--model.action-horizon={_int(p.get('chunk_size'), 50)} "
         f"--lr-schedule.peak-lr={p.get('lr', '2.5e-5')} "
         f"--log-interval={_int(p.get('log_freq'), 100)} --save-interval={_int(p.get('save_freq'), 5000)} "
-        f"--seed={_int(p.get('seed'), 0)}{resume}{base} --no-wandb-enabled --overwrite"
+        f"--seed={_int(p.get('seed'), 0)}{resume}{base} --no-wandb-enabled{overwrite}"
     )
     return _bash(script)
 
@@ -130,7 +143,7 @@ def _train_pi05(p: dict) -> tuple[list[str], str]:
 def _train_molmoact2(p: dict) -> tuple[list[str], str]:
     ds = p.get("dataset", "put_the_bottle_into_the_bin")
     run = p.get("run_name", "yam_pp")
-    gpus = _int(p.get("gpus"), 8)
+    gpus = _int(p.get("gpus"), 1)
     bpg = _int(p.get("batch_per_gpu"), 2)
     ckpt = p.get("start_checkpoint") or "allenai/MolmoAct2-BimanualYAM"
     mode = p.get("train_mode", "fft")
@@ -154,16 +167,21 @@ def _train_molmoact2(p: dict) -> tuple[list[str], str]:
     #  - MOLMO_DATA_DIR is read unconditionally by olmo's data loader
     #  - WANDB_* satisfy omegaconf ${oc.env:...} interpolation even in disabled mode
     #  - expandable_segments lets the 4B model + batch 1 fit in 32 GB (peak ~31 GB)
+    #  - CUDA_VISIBLE_DEVICES confines the run to `gpus` cards; torchrun's LOCAL_RANK indexes
+    #    into the *visible* set, so cuda:0 is whichever card comes first there
     # A generic single-dataset mixture ("yam_abc_yam") reads the repo_id + action
     # horizon from env, so the GUI drives the dataset without editing data_mixtures.py.
+    devices = _gpus.pick(gpus)
     script = (
         f"cd {exp} && "
-        f"export HF_LEROBOT_HOME={_LEROBOT_HOME} MOLMO_DATA_DIR={_REPO_ROOT}/data/molmo_data "
+        f"export CUDA_VISIBLE_DEVICES={devices} {_gpus.DEVICE_ORDER} "
+        f"HF_LEROBOT_HOME={_LEROBOT_HOME} MOLMO_DATA_DIR={_REPO_ROOT}/data/molmo_data "
         f"YAM_ABC_LEROBOT_REPO={ds} YAM_ABC_ACTION_HORIZON={_int(p.get('chunk_size'), 30)} "
         f"WANDB_MODE=disabled WANDB_API_KEY= WANDB_PROJECT=yam_abc_reproduce WANDB_ENTITY=yam_abc_reproduce "
         f"PYTHONPATH={exp} PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True && "
         f"export LD_LIBRARY_PATH=\"$(ls -d {_VENV}/lib/python*/site-packages/nvidia/*/lib | tr '\\n' ':')$LD_LIBRARY_PATH\" && "
         f"mkdir -p {_REPO_ROOT}/data/molmo_data && "
+        f"echo '[yam-abc] pinned to GPU(s) {devices}' && "
         f"{_TORCHRUN} --standalone --nproc-per-node={gpus} "
         f"launch_scripts/train_lerobot.py {ckpt} yam_abc_yam "
         f"--wandb.name={run} --wandb.project=yam_abc_reproduce --wandb.entity=yam_abc_reproduce "
@@ -180,9 +198,41 @@ def _train_molmoact2(p: dict) -> tuple[list[str], str]:
 
 
 # --- abc (ABC-DiT, torchrun) -------------------------------------------------
+# The same three paths train.py's validate_train_config requires for the yam_abc preset.
+_ABC_CACHE_REQUIRED = ("norm_stats.json", "train_real", "val_real")
+
+
+def _require_abc_cache() -> None:
+    """Refuse an abc launch when the prepared cache is missing.
+
+    train.py checks this itself, but only inside validate_train_config -- i.e. after torchrun
+    has already spun up every rank, so the real error arrives buried under a ChildFailedError.
+    The trap it usually catches: `yam-abc-convert --to abc` writes a FLAT
+    data/abc/<repo-id>/episode_NNNNNN.mcap, while abc's export_mcap.py globs
+    <root>/<task>/episode_*/episode.mcap -- aim it at the flat dir and it reports "0 episodes"
+    and leaves the cache empty.
+    """
+    missing = [str(_ABC_CACHE / n) for n in _ABC_CACHE_REQUIRED if not (_ABC_CACHE / n).exists()]
+    if not missing:
+        return
+    raise ValueError(
+        "abc has no prepared training cache -- missing: " + ", ".join(missing) + ". abc never "
+        "reads the raw episodes, so build the cache first (needs system ffmpeg + ffprobe). "
+        "<task> is not cosmetic: it becomes the CLIP prompt (underscores -> spaces), so name it "
+        "as the instruction you will deploy with.  "
+        "1) lay the episodes out as <root>/{train,val}/<task>/episode_NNNNNN/episode.mcap  "
+        f"2) cd {_ABC} && {_PY} export_mcap.py <root>/train {_ABC_CACHE}/train_real 8  "
+        f"(then <root>/val -> {_ABC_CACHE}/val_real)  "
+        f"3) cd {_REPO_ROOT} && {_PY} scripts/compute_abc_norm_stats.py "
+        f"--cache {_ABC_CACHE} --train-dir train_real "
+        "-- recompute these, the pre-baked stats are tied to upstream's own data.  "
+        "Full recipe: docs/training.md, 'abc (ABC-DiT)'."
+    )
+
+
 def _train_abc(p: dict) -> tuple[list[str], str]:
     run = p.get("run_name", "yam_pp")
-    gpus = _int(p.get("gpus"), 8)
+    gpus = _int(p.get("gpus"), 1)
     # tyro bool flags are --lora/--no-lora and --load-pretrained (not =true).
     lora = " --lora" if p.get("train_mode") == "lora" else " --no-lora"
     # Fine-tune from a pretrained DiT if a checkpoint is given: --pretrained-ckpt
@@ -198,8 +248,13 @@ def _train_abc(p: dict) -> tuple[list[str], str]:
     # the default "bottles" preset also requires train_sim/val_sim and validate fails.
     # PYTHONUNBUFFERED=1 so train_loop's "step N loss ..." lines reach the GUI live.
     # Runs the venv's torchrun directly (torch==2.11.0+cu128 supports the RTX 5090 sm_120).
+    # CUDA_VISIBLE_DEVICES confines the run to `gpus` cards (LOCAL_RANK indexes the visible
+    # set); --batch-size is per-GPU here, so it is deliberately not scaled by the count.
+    devices = _gpus.pick(gpus)
     script = (
-        f"cd {_ABC} && export ABC_CACHE={_ABC_CACHE} PYTHONUNBUFFERED=1 && "
+        f"cd {_ABC} && export CUDA_VISIBLE_DEVICES={devices} {_gpus.DEVICE_ORDER} "
+        f"ABC_CACHE={_ABC_CACHE} PYTHONUNBUFFERED=1 && "
+        f"echo '[yam-abc] pinned to GPU(s) {devices}' && "
         f"{_TORCHRUN} --standalone --nproc-per-node={gpus} train.py "
         f"--cache-root={_ABC_CACHE} --mixture-preset=yam_abc "
         f"--batch-size={_int(p.get('batch_per_gpu'), 90)} --train-steps={_int(p.get('steps'), 75000)} "
@@ -219,6 +274,8 @@ def build_train_command(params: dict) -> tuple[list[str], str]:
     if fn is None:
         raise ValueError(f"unknown train backend {backend!r}")
     _require_backend_venv(backend)
+    if backend == "abc":
+        _require_abc_cache()
     return fn(params)
 
 
@@ -227,14 +284,21 @@ def build_train_command(params: dict) -> tuple[list[str], str]:
 # torch for molmoact2/abc); each server still cd's into its submodule for its sources.
 # Non-default flags/envs below were verified end-to-end on the RTX 5090 (see
 # yam_abc_reproduce/deploy). The client runs in-session, not here.
+# Every server is pinned to one card, the freest at launch. There is no GPUs field on the
+# Deploy tab and a server only ever needs one, but without the pin JAX opens all of them and
+# XLA_PYTHON_CLIENT_MEM_FRACTION reserves 90% of each -- which is what usually blocks the next
+# training launch. The servers' own --device flags (cuda:0 / cuda) then name the visible card.
 def _deploy_openpi(ckpt, prompt, port, p, default_cfg):
     cfg = p.get("config") or default_cfg
     # {pi0,pi05}_yam's YamInputs reads observation/image|left_wrist|right_wrist +
     # observation/state; create_trained_policy skips the config repack at inference, so the
     # server must map the contract's camera roles + state onto those keys.
     ikm = p.get("image_key_map", "top=image,left=left_wrist,right=right_wrist")
+    dev = _gpus.pick(1)
     return (
-        f"cd {_OPENPI} && XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 "
+        f"cd {_OPENPI} && echo '[yam-abc] pinned to GPU(s) {dev}' && "
+        f"CUDA_VISIBLE_DEVICES={dev} {_gpus.DEVICE_ORDER} "
+        f"XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 "
         f"{_PY} {_SERVERS}/openpi_server.py "
         f"--config {shlex.quote(cfg)} --checkpoint {shlex.quote(ckpt)} "
         f"--port {port} --prompt {shlex.quote(prompt)} "
@@ -257,8 +321,11 @@ def _train_deploy_molmoact2(ckpt, prompt, port, p):
     # (OLMo-core finetune converted via convert_molmoact2_to_hf). norm-tag auto-detected
     # from norm_stats.json.
     ck = f"--checkpoint {shlex.quote(ckpt)} " if ckpt else ""
+    dev = _gpus.pick(1)
     return (
-        f"cd {_MOLMOACT} && PYTHONPATH={_OPENPI_CLIENT} "
+        f"cd {_MOLMOACT} && echo '[yam-abc] pinned to GPU(s) {dev}' && "
+        f"CUDA_VISIBLE_DEVICES={dev} {_gpus.DEVICE_ORDER} "
+        f"PYTHONPATH={_OPENPI_CLIENT} "
         f"{_PY} {_SERVERS}/molmoact_server.py "
         f"{ck}--molmoact-repo {_MOLMOACT} --port {port} --device cuda:0 --dtype bfloat16"
     )
@@ -270,8 +337,11 @@ def _train_deploy_abc(ckpt, prompt, port, p):
     # ABC_DEBUG_DUMP: server writes the first live obs (per-camera PNGs + state.npy)
     # here so it can be diffed against a known-good reference to catch an obs shift.
     dump = _REPO_ROOT / "data" / "abc_debug"
+    dev = _gpus.pick(1)
     return (
-        f"cd {_ABC} && ABC_CACHE={_ABC_CACHE} PYTHONPATH={_ABC}:{_OPENPI_CLIENT} "
+        f"cd {_ABC} && echo '[yam-abc] pinned to GPU(s) {dev}' && "
+        f"CUDA_VISIBLE_DEVICES={dev} {_gpus.DEVICE_ORDER} "
+        f"ABC_CACHE={_ABC_CACHE} PYTHONPATH={_ABC}:{_OPENPI_CLIENT} "
         f"ABC_DEBUG_DUMP={dump} "
         f"{_PY} {_SERVERS}/abc_server.py "
         f"--checkpoint {shlex.quote(ckpt)} --prompt {shlex.quote(prompt)} "

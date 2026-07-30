@@ -17,14 +17,17 @@ standard dataset, fine-tune a VLA policy, and run it on the real arms.
 > `GPUs` at `1`, and expect one GPU job at a time — see
 > [One GPU at a time](docs/training.md#one-gpu-at-a-time).
 >
-> On a station with more than one card, pin the pipeline to a single GPU **before launching**:
-> `export CUDA_VISIBLE_DEVICES=0` (or any other visible index), then start `yam-abc-gui`. The
-> GUI runs every trainer and policy server as a child process, so they inherit it — which is
-> why it has to be set before the GUI rather than after. Do the same before a bare
-> `yam-abc-deploy` or a hand-run policy server. One caveat: the **GPU** badge and the free-VRAM
-> admission guard shell out to `nvidia-smi`, which ignores `CUDA_VISIBLE_DEVICES` and always
-> reports the *first physical* card — so with a non-zero index, those readouts describe a
-> different GPU than the one your job is on.
+> On a station with more than one card, every GPU job pins itself: a trainer takes the `GPUs`
+> cards with the most free VRAM at launch, a policy server takes the single freest, and each
+> one echoes `[yam-abc] pinned to GPU(s) …` as its first log line. To restrict the GUI to a
+> subset of the box, `export CUDA_VISIBLE_DEVICES=0,3` (or any visible indices) **before**
+> starting `yam-abc-gui` — the GUI runs every trainer and policy server as a child process, so
+> they inherit it, which is why it has to be set before the GUI rather than after. That list is
+> a ceiling the picker never reaches outside of; the `GPUs` field only chooses how many of it a
+> job gets. Do the same before a bare `yam-abc-deploy` or a hand-run policy server, which do no
+> picking of their own. One caveat: the **GPU** badge shells out to `nvidia-smi`, which ignores
+> `CUDA_VISIBLE_DEVICES` and always reports the *first physical* card — so when a job lands
+> elsewhere, the badge describes a different GPU than the one it is on.
 
 ## How it works
 

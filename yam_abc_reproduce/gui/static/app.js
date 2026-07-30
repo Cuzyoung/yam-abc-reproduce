@@ -532,6 +532,8 @@ let _train = { pts: [], steps: 0, t0: 0 };
 let _watchedTrain = null; // id of the train job whose loss curve is being polled
 const fmtEta = (s) => {
   s = Math.round(s);
+  const h = Math.floor(s / 3600); // a full-corpus convert runs hours; "224m3s" is unreadable
+  if (h) return `${h}h${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
   const m = Math.floor(s / 60);
   return m ? `${m}m${s % 60}s` : `${s}s`;
 };
@@ -615,6 +617,31 @@ function watchTrain(jobId) {
   }, 500);
 }
 
+// Convert has no @metric stream, so it drives the same progress bar from the files the
+// converter writes (/api/jobs/<id>/convert-progress). Frames rather than episodes: takes vary
+// from tens to thousands of frames, so an episode count is only loosely tied to work done.
+// The counters only move when an episode commits (minutes apart) while the write rate moves
+// continuously -- which is what makes the job look alive between commits.
+function watchConvert(jobId) {
+  const timer = setInterval(async () => {
+    const job = await fetch(`/api/jobs/${jobId}`).then((r) => r.json());
+    $("ft-status").textContent = `${job.id}: ${job.status}`;
+    const p = await fetch(`/api/jobs/${jobId}/convert-progress`).then((r) => r.json()).catch(() => null);
+    if (p && !p.detail) {
+      $("ft-progfill").style.width = (p.frac * 100).toFixed(1) + "%";
+      const bits = [`${p.episodes_done}/${p.episodes_total} episodes`];
+      if (p.frames_total) bits.push(`${p.frames_done.toLocaleString()}/${p.frames_total.toLocaleString()} frames`);
+      if (p.write_mib_s != null) bits.push(`${p.write_mib_s.toFixed(0)} MiB/s`);
+      if (p.eta_s != null) bits.push(`ETA ${fmtEta(p.eta_s)}`);
+      $("ft-progress").textContent = bits.join(" · ");
+    }
+    if (job.status === "exited") {
+      clearInterval(timer);
+      if (p && !p.detail && job.returncode === 0) $("ft-progfill").style.width = "100%";
+    }
+  }, 1000);
+}
+
 // Render the fields for the selected policy (fetched from /api/train/fields),
 // so the form adapts per backend (pi0 / molmoact2 / abc).
 async function renderTrainFields(backend) {
@@ -641,6 +668,12 @@ async function renderTrainFields(backend) {
       return `<label class="fld"><span>${f.label}</span><input id="${id}" data-name="${f.name}" type="${t}" value="${v}" /></label>`;
     })
     .join("");
+  // Backend prerequisite (abc's prepared cache) — the one thing the form itself cannot show.
+  const note = $("ft-note");
+  if (note) {
+    note.textContent = spec.note || "";
+    note.hidden = !spec.note;
+  }
 }
 
 function gatherTrainParams() {
@@ -665,7 +698,10 @@ $("btn-convert").onclick = async () => {
   if (job.detail) { $("ft-logs").textContent += `[convert] refused: ${job.detail}\n`; return; }
   $("ft-status").textContent = `${job.id}: ${job.status}`;
   $("ft-cmd").textContent = job.real_command || "";
+  $("ft-progfill").style.width = "0%";
+  $("ft-progress").textContent = "";
   tailJob(job.id, "ft-logs");
+  watchConvert(job.id);
 };
 
 $("btn-train").onclick = async () => {

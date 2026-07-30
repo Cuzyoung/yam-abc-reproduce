@@ -211,6 +211,10 @@ button{font-family:inherit}
 .ft-sec{margin-bottom:1.2rem}
 .ft-sec .jobrow{margin-bottom:0;align-items:flex-end}
 .ft-sec .jobrow + .jobrow{margin-top:.7rem}
+/* Backend prerequisite (abc's prepared cache). A caution note, not an error: it shows whenever
+   the backend is selected, and the launch refuses with the same recipe if the cache is absent. */
+.ft-note{margin:.7rem 0 0;padding:.55rem .8rem;border-radius:var(--r-sm);background:var(--amber-soft);
+  border:1px solid var(--line);color:var(--amber-ink);font-size:.72rem;line-height:1.55}
 .sec-head{font-family:var(--serif);font-size:1rem;font-weight:600;color:var(--clay);
   margin:0 0 .7rem;padding-bottom:.4rem;border-bottom:1px solid var(--line)}
 .sec-head.sec-row{display:flex;align-items:center;justify-content:space-between}

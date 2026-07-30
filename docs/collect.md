@@ -21,7 +21,7 @@ yam-abc-gui          # http://localhost:8042 ; the Collect tab opens by default
 | **Collect / Train / Deploy / Review** | Switch tabs. |
 | **ARM** | Arm/leader status once live (e.g. `ARM 2` = two follower arms, or the last error). `ARM —` before go-live. |
 | **CAM** | Camera health, e.g. `CAM 3/3` (all streaming), turning red when any camera is not. Click for per-camera detail, the `/dev/video` holders, a kill button, and **Reset Cameras**. |
-| **GPU** | **GPU 0**'s memory used / total (percent) · compute utilization, from `nvidia-smi`; reads `GPU n/a` when `nvidia-smi` reports nothing (`GPU —` is just the placeholder before the status feed connects). Click it to list the processes holding the card and kill a squatter — that is the recovery path when **Launch Train** or **Start Server** is refused for low free VRAM. |
+| **GPU** | **GPU 0**'s memory used / total (percent) · compute utilization, from `nvidia-smi`; reads `GPU n/a` when `nvidia-smi` reports nothing (`GPU —` is just the placeholder before the status feed connects). On a multi-GPU box it still tracks physical GPU 0 while a job may have been pinned to another card — the job's own `[yam-abc] pinned to GPU(s) …` log line names the one it got. Click it to list the processes holding the cards and kill a squatter — that is the recovery path when **Launch Train** or **Start Server** is refused for low free VRAM. |
 | **connecting… / live** | Status-feed websocket state (green dot = connected). |
 
 ## Collect tab
