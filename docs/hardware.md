@@ -24,8 +24,9 @@ the driver and buses and differs only in joint directions (see §2).
 instead, and picking them builds the wrong driver: `yam-abc-doctor` then FAILs that bus with
 "config expects motors but the bus carries a GELLO encoder broadcast".
 
-The GUI brings the buses up for you on **Start Teleop** (that's what the sudoers step
-enables). To do it by hand:
+The GUI brings the buses up for you on **Start Teleop**, and on the Deploy tab's **Load & Run**
+(that's what the sudoers step enables). Teleop opens all four — follower *and* leader per arm;
+a policy rollout opens only the two followers. To do it by hand:
 
 ```bash
 sudo ip link set can_left   up type can bitrate 1000000
@@ -223,3 +224,7 @@ GUI prompts **Reset Session** → **Start Teleop**, and that is the path to pref
 releases the arms and resets CAN before the rebuild. (**Start Teleop** alone also rebuilds —
 E-STOP clears the live flag, so it goes through a full `go_live` rather than just re-enabling
 sync — but it skips that cleanup.)
+
+After a **policy rollout** the leaders have been released, so **Start Teleop alone won't do**:
+it refuses with a message pointing at Reset Session, which is what rebuilds them. Reset Session
+relaxes the arms to zero torque first — support them before clicking it.

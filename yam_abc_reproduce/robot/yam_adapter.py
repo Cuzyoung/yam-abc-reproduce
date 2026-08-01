@@ -208,9 +208,17 @@ class YamTeleop(TeleopAgent):
         self._cached: tuple[np.ndarray, float] | None = None
 
     def _read_leader(self) -> tuple[np.ndarray, float, list[bool]]:
-        arm, gripper, buttons = self._leader.get_state()
+        arm, gripper, buttons = self._require_leader().get_state()
         self._cached = (arm, gripper)
         return arm, gripper, buttons
+
+    def _require_leader(self):
+        if self._leader is None:
+            raise RuntimeError(
+                "this arm's leader was released for autonomy — Reset Session and "
+                "Start Teleop to rebuild it"
+            )
+        return self._leader
 
     def _target(self) -> np.ndarray:
         if self._cached is None:
@@ -244,7 +252,7 @@ class YamTeleop(TeleopAgent):
         tracking, so it never snaps. Blocks ~steps*dt s (~1 s). Aborts early when
         ``abort`` (the loop's E-STOP event) is set, so a stop interrupts the ramp
         instead of it commanding the follower all the way to the leader."""
-        arm, gripper, _ = self._leader.get_state()
+        arm, gripper, _ = self._require_leader().get_state()
         target = np.concatenate([arm, [float(np.clip(gripper, 0.0, 1.0))]])
         start = np.asarray(self._follower.get_joint_pos(), dtype=np.float64).reshape(-1)
         for i in range(1, steps + 1):
@@ -253,6 +261,26 @@ class YamTeleop(TeleopAgent):
             alpha = i / steps
             self._follower.command_joint_pos(start * (1.0 - alpha) + target * alpha)
             time.sleep(dt)
+
+    def release_leader(self) -> bool:
+        """Drop the leader's CAN bus while the follower stays energized, so an
+        autonomous rollout runs on the follower buses only.
+
+        Returns whether the bus was actually closed: a motorized ``YamLeaderArm`` has
+        no ``stop()`` -- closing its i2rt chain would drop gravity compensation and the
+        arm would sag -- so it keeps its bus. A passive GELLO has no torque to lose.
+
+        Either way the agent is poisoned, because ``PassiveGelloLeader.stop()`` leaves
+        its last sample in place: without this, ``get_state()`` would keep returning a
+        frozen pose and a later ``act()`` would snap the follower to wherever the leader
+        was at handoff.
+        """
+        leader, self._leader, self._cached = self._leader, None, None
+        leader_stop = getattr(leader, "stop", None)
+        if not callable(leader_stop):
+            return False
+        leader_stop()
+        return True
 
     def stop(self) -> None:
         self._follower.stop()

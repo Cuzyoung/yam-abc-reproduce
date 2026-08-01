@@ -28,6 +28,15 @@ class ControlLoop:
         on_frame: Callable[[str, CameraFrame], None] | None = None,
     ):
         # One or more driven arms; global sync gates all of them together.
+        # Every unit needs its leader: a followers-only (autonomy) unit has no agent,
+        # and estop() would then raise partway through the units and leave the rest
+        # of the arms uncommanded. Refuse at construction instead.
+        leaderless = [u.name for u in units if u.agent is None]
+        if leaderless:
+            raise ValueError(
+                f"teleop needs a leader per arm, but {leaderless} were built without one "
+                f"(followers-only build). Reset Session and Start Teleop to rebuild them."
+            )
         self.units = units
         self.cameras = cameras
         # Cameras may arrive as raw drivers (the loop owns capture — CLI path) or

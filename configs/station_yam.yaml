@@ -49,6 +49,15 @@ robot:
 cameras_config: configs/cameras.yaml
 
 control_hz: 30.0
+
+# Pose the followers ramp to before a policy takes over (Deploy tab "home pose" /
+# `yam-abc-deploy --home-pose`), so the policy's first observation is in-distribution.
+# TOP-LEVEL key — not under `robot:`. One entry per arm joint plus its gripper, in
+# `robots` order, i.e. 14 values here: [left j0..j5, left grip, right j0..j5, right grip];
+# grippers are normalized 0 (closed) .. 1 (open). Same layout as the policy state vector.
+# Read the values off the ARM monitor (`pos` row) with the arms held at the pose your
+# demonstrations start from, or from an episode's first frame. See docs/deploy.md.
+# deploy_home_pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
 save_root: data/episodes
 task_name: unknown
 data_format: default

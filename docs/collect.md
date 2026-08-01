@@ -75,7 +75,7 @@ persisting them.
 
 | Group | Control | What it does |
 |---|---|---|
-| **Teleop** | **Start Teleop** | First click goes live: brings the CAN buses up, builds the arms, and enables sync (followers ease to the leaders, then mirror them). Click again to stop sync. The physical **top** handle button toggles the same. |
+| **Teleop** | **Start Teleop** | First click goes live: brings the CAN buses up — **follower *and* leader**, two per arm — builds the arms, and enables sync (followers ease to the leaders, then mirror them). Click again to stop sync. The physical **top** handle button toggles the same. (A rollout needs only the follower buses; see [deploy.md](deploy.md).) |
 | **Record** | **Start Recording** | Start/stop recording one episode into `save_root/<task>/`. Needs a Task name. The lamp reads **idle** or **recording**; the physical **2nd** handle button toggles the same. |
 | **Handle** | TOP · sync / 2ND · rec | Live indicators: light up when the handle's top (sync) or second (record) button is pressed. |
 | | trigger bar | The teaching-handle trigger position (gripper open↔closed). |
@@ -84,7 +84,7 @@ persisting them.
 | | **Zero L / Zero R** | Zero the left/right passive-GELLO **leader** at its current pose (writes the encoder EEPROM). Hold the leader at the follower's home pose first. Sync is turned **off** before the write and stays off — press **Start Teleop** again to resume mirroring (no rebuild needed; the zero lives in the encoder EEPROM and takes effect immediately). See [hardware.md](hardware.md#4-leader-zero-calibration). |
 | **Recovery** | **Reset CAN** | Bounce the CAN buses at the OS level — for a wedged/flaky bus. Does not touch the arms. |
 | | **Power Off Arms** | De-energize both follower motors (torque off) — the arms go **limp**, so support them first. |
-| | **Reset Session** | Recover after E-STOP or a failed start without restarting the GUI: stops the loop, releases the arms, and resets CAN so the next Start Teleop rebuilds cleanly. |
+| | **Reset Session** | Recover after E-STOP or a failed start without restarting the GUI: stops the loop, releases the arms, and resets CAN so the next Start Teleop rebuilds cleanly. Also the **only** way back to teleop after a rollout, which releases the leaders (see [deploy.md](deploy.md)). Note it relaxes the arms to zero torque — they go **limp**. |
 | **Session** | **End Session** | E-stop the arms and stop deploy jobs, releasing the hardware. The GUI itself keeps running — press **Start Teleop** again (after **Reset Session**) to re-arm; no `yam-abc-gui` restart needed. |
 | — | **E-STOP** | Immediate stop: cease commanding and hold every arm in place (**still powered**), and stop any running deploy job. Any episode still recording is **discarded** (the partial folder is deleted), so stop recording first if you want to keep the take. Recover with **Reset Session** → **Start Teleop**. |
 

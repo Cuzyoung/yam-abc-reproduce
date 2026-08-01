@@ -17,6 +17,7 @@ first. The mock path has no CAN/buttons — sync/record are GUI-driven only.
 
 from __future__ import annotations
 
+import logging
 import threading
 from pathlib import Path
 
@@ -49,7 +50,14 @@ class CollectSession:
             self.cfg.task_name = last
         self.hub = CameraHub()
         self.live = False
+        # Live for autonomy: followers only, no leaders and no teleop loop. Set by a
+        # deploy go-live and by _release_leaders(); teleop can't resume until a rebuild.
+        self.followers_only = False
         self.powered_off = False
+        # E-STOP latch at session level. The teleop ControlLoop has its own, but a
+        # followers-only session has no loop to hold one, so the GUI would show
+        # "idle" after an E-STOP. Cleared by go_live() and reset_session().
+        self._estopped = False
         self.last_can_msg = ""
         # Serializes sync transitions so a hardware button and a GUI click can't
         # both run engage() at once.
@@ -99,7 +107,8 @@ class CollectSession:
             self.cfg = cfg
             return
         if self.live:
-            raise RuntimeError("stop teleop before changing the camera set")
+            # Reopening would stop the workers the running loop reads from (below).
+            raise RuntimeError("stop teleop or the rollout before changing the camera set")
         if self.loop is not None:
             self.loop.stop()  # the loop shares these workers; stop before swapping
         self._disconnect_cameras()
@@ -119,11 +128,21 @@ class CollectSession:
         self.cameras_connected = False
 
     # --- device stack -----------------------------------------------------
-    def _build(self, cfg: StationConfig) -> None:
-        """Build the robot, teleop loop and recorder over the already-connected
-        cameras, and wire the button callbacks. Opens robot hardware (non-mock)."""
-        self.cfg = cfg
-        self.units = build_arm_units(cfg, mock=self.mock)
+    @staticmethod
+    def _needed_channels(cfg: StationConfig, followers_only: bool) -> list[str]:
+        """The CAN buses go-live is about to open, mirroring ``build_arm_units``: one
+        per follower, plus the controller bound to each follower unless followers-only.
+        Iterating ``cfg.robot.controllers`` instead would also list a controller that
+        isn't bound to any robot and so never gets opened."""
+        robots = cfg.robot.robots or [cfg.robot.active_robot()]
+        needed = [robot_channel_for(r) for r in robots]
+        if not followers_only:
+            needed += [controller_channel_for(cfg.robot.controller_for(r)) for r in robots]
+        return needed
+
+    def _build_teleop_stack(self, cfg: StationConfig) -> None:
+        """Build the teleop loop and recorder over the already-built units and the
+        already-connected cameras, and wire the button callbacks."""
         # Pass the running workers so the loop shares them (doesn't reopen devices).
         self.loop = ControlLoop(self.units, self.workers, cfg.control_hz)
         self.recorder = EpisodeRecorder(
@@ -133,19 +152,23 @@ class CollectSession:
         self.loop.on_sync_button = self.toggle_sync
         self.loop.on_record_button = self.toggle_record
 
-    def go_live(self, cfg: StationConfig) -> None:
-        """Apply ``cfg``, bring CAN up (hardware), build the robot + loop over the
-        connected cameras, start the loop and enable sync."""
+    def go_live(self, cfg: StationConfig, followers_only: bool = False) -> None:
+        """Apply ``cfg``, bring CAN up (hardware), build the robots over the connected
+        cameras, and (unless ``followers_only``) start the teleop loop with sync on.
+
+        ``followers_only`` is the autonomy bring-up: it opens one bus per follower
+        instead of two, and deliberately builds no teleop loop -- ``enable_sync``'s
+        ``engage_all()`` would ramp every follower to wherever its leader is sitting,
+        which is a real arm motion nobody asked for right before a policy takes over.
+        """
         if self.loop is not None:
             self.loop.stop()
         if not self.mock:
             ok, msg = reset_can_buses()
             self.last_can_msg = msg
-            # Pre-flight: the active robot's follower + leader buses must be up
-            # before i2rt opens them, else fail with a clear message.
-            robot_unit = cfg.robot.active_robot()
-            controller = cfg.robot.controller_for(robot_unit)
-            needed = [robot_channel_for(robot_unit), controller_channel_for(controller)]
+            # Pre-flight: every bus we're about to open must be up before i2rt opens
+            # it, else fail with a clear message instead of deep inside the driver.
+            needed = self._needed_channels(cfg, followers_only)
             down = check_can_up(needed)
             if down:
                 raise RuntimeError(
@@ -155,16 +178,46 @@ class CollectSession:
                 )
         self.connect_cameras(cfg)  # reuse preview cameras if already up
         try:
-            self._build(cfg)
+            self.cfg = cfg
+            self.units = build_arm_units(cfg, mock=self.mock, followers_only=followers_only)
+            self.followers_only = followers_only
+            if not followers_only:
+                self._build_teleop_stack(cfg)
             self.live = True
             self.powered_off = False
-            self.enable_sync()
-            self.loop.start()
+            self._estopped = False  # re-armed: Start Teleop is a documented E-STOP recovery
+            if not followers_only:
+                self.enable_sync()
+                self.loop.start()
         except Exception:
             # Release the half-built units on failure so a retry can rebuild. Cameras stay.
             self._teardown_units()
             self.live = False
             raise
+
+    def _release_leaders(self) -> None:
+        """Close the leader CAN buses while the followers stay energized, so an
+        autonomous rollout runs on the follower buses only.
+
+        The agents are kept, not dropped: E-STOP and Power Off Arms reach the hardware
+        through ``self.units``, and a motorized lead arm keeps its bus (releasing it
+        would drop gravity comp and the arm would sag). ``release_leader`` poisons the
+        agent either way, so nothing can command a follower from a frozen leader reading.
+        """
+        for u in self.units:
+            release = getattr(u.agent, "release_leader", None)
+            if not callable(release):
+                continue
+            try:
+                if not release():
+                    logging.warning(
+                        "%s leader is a motorized lead arm and keeps its CAN bus — it "
+                        "needs gravity compensation to stay up. Only the passive-GELLO "
+                        "leaders are released for autonomy.", u.name,
+                    )
+            except Exception:  # noqa: BLE001 — a stuck leader must not block the rollout
+                logging.exception("failed to release the %s leader", u.name)
+        self.followers_only = True
 
     def _teardown_units(self) -> None:
         """Stop the teleop loop and release the robot units (drop i2rt handles); leave
@@ -176,6 +229,9 @@ class CollectSession:
                 pass
             self.loop = None
         self.recorder = None
+        # Close the leader buses too, or the GELLO reader thread and its socket outlive
+        # the session and the next go-live opens a second socket on the same bus.
+        self._release_leaders()
         for u in self.units:
             # Relax to zero torque first (arm goes limp, safe to handle / re-home),
             # then drop the i2rt handle. stop() would instead hold the pose.
@@ -186,11 +242,19 @@ class CollectSession:
                 except Exception:  # noqa: BLE001
                     continue
         self.units = []
+        self.followers_only = False
 
     # --- teleop / sync ----------------------------------------------------
     def start_teleop(self, cfg: StationConfig | None = None) -> None:
         """Go live on the first call (applying ``cfg``); afterwards just re-enable
         sync. The physical top button toggles sync once live."""
+        if self.live and self.followers_only:
+            # No leaders and no teleop loop in this session — re-enabling sync would
+            # silently do nothing. The leaders come back only on a rebuild.
+            raise RuntimeError(
+                "session is live for autonomy (follower buses only) — Stop the rollout "
+                "and click Reset Session before starting teleop"
+            )
         if not self.live:
             self.go_live(cfg or self.cfg)
         else:
@@ -332,21 +396,43 @@ class CollectSession:
         rtc_lead_steps: int = 4,       # L: re-query when L rows remain (= ABC rtc_inference_lead_steps)
         max_joint_speed: float = 1.5,   # safety: max arm-joint speed (rad/s); <=0 off
     ) -> None:
-        """Drive the followers from a policy server. Reuses the previewing cameras
-        and the built robots; stops teleop sync first so only the policy commands
-        the arms. Connects to a server at host:port (127.0.0.1 for same-machine).
-        When ``record`` (default), logs the rollout as one episode to ``save_root``
-        (separate from teleop collection) using the same schema/writer."""
+        """Drive the followers from a policy server. Reuses the previewing cameras.
+        Connects to a server at host:port (127.0.0.1 for same-machine). When ``record``
+        (default), logs the rollout as one episode to ``save_root`` (separate from
+        teleop collection) using the same schema/writer.
+
+        Autonomy needs the follower buses only, so a cold start opens just those (one
+        per arm, no leaders); a session already live from teleop hands the arms over by
+        closing the leader buses, leaving the followers energized throughout."""
         from ..data.recorder import EpisodeRecorder
         from ..deploy.client import WebsocketPolicyClient
         from ..deploy.loop import DeployLoop
 
         cfg = cfg or self.cfg
+        if self.deploy_loop is not None:
+            raise RuntimeError("a rollout is already running — press Stop first")
+        # Check the home pose against this station before anything moves: move_to_home
+        # would otherwise only raise after the CAN reset, both arm builds and the
+        # gripper sweep.
+        if home_pose:
+            expected = len(cfg.robot.robots or [cfg.robot.active_robot()]) * (
+                cfg.robot.num_arm_joints + 1
+            )
+            if len(home_pose) != expected:
+                raise ValueError(
+                    f"home pose has {len(home_pose)} values but this station needs "
+                    f"{expected} ([joints..., gripper] per arm, in robots order)"
+                )
         if not self.live:
-            self.go_live(cfg)  # brings CAN up + builds robots/cameras (also starts teleop)
-        self.disable_sync()
-        if self.loop is not None:
-            self.loop.stop()  # teleop ControlLoop; shared workers stay running
+            self.go_live(cfg, followers_only=True)  # CAN up + followers + cameras
+        elif not self.followers_only:
+            # Live from teleop: stop mirroring, drop the teleop stack, and hand the
+            # arms over by releasing the leaders. The followers keep holding torque.
+            self.disable_sync()
+            if self.loop is not None:
+                self.loop.stop()  # shared camera workers stay running
+            self.loop = self.recorder = None
+            self._release_leaders()
 
         client = WebsocketPolicyClient(host=host, port=int(port),
                                        open_loop_horizon=int(open_loop_horizon),
@@ -357,6 +443,9 @@ class CollectSession:
             self.units, self.workers, client, prompt=prompt, control_hz=self.cfg.control_hz,
             max_joint_speed=max_joint_speed,
         )
+        # Catch a station/model arm-count mismatch before the arms move for a rollout
+        # that can't run (start() re-checks; it's a read, not a command).
+        self.deploy_loop.validate_state_dim()
         # Move to the demos' start pose BEFORE the policy runs so the first obs is
         # in-distribution (done before recording so the homing motion isn't logged).
         if home_pose:
@@ -388,6 +477,7 @@ class CollectSession:
             self.deploy_loop.set_prompt(prompt)
 
     def estop(self) -> None:
+        self._estopped = True
         if self.deploy_loop is not None:
             self.deploy_loop.estop()
             self.deploy_loop = None
@@ -400,8 +490,17 @@ class CollectSession:
             # Discard any half-recorded episode so E-STOP never leaves a partial,
             # uncompleted folder behind.
             self.recorder.abort()
+        # Hard-stop every arm directly as well. A followers-only session that has already
+        # stopped its rollout has no loop and no deploy_loop left to route this through,
+        # and the arms are still energized holding the last commanded pose.
+        for u in self.units:
+            try:
+                u.robot.stop()
+            except Exception:  # noqa: BLE001 — one bad arm must not skip the others
+                logging.exception("E-STOP: failed to stop the %s arm", u.name)
         # Leave the live state so E-STOP is recoverable. Setting live=False makes start_teleop() re-arm.
         self.live = False
+        self.followers_only = False
 
     def power_off_arms(self) -> dict:
         """Stop control, then physically disable every follower motor.
@@ -409,6 +508,14 @@ class CollectSession:
         This is intentionally a separate, explicit action from E-STOP: the arm
         loses holding torque and can fall or move freely once it succeeds.
         """
+        if self.deploy_loop is not None:
+            # stop() joins the rollout thread; estop() alone doesn't wait for it, and a
+            # command slipping in between the per-joint motor_off frames below would
+            # re-enable a joint.
+            try:
+                self.deploy_loop.stop()
+            except Exception:  # noqa: BLE001
+                pass
         self.estop()
         if self.loop is not None:
             try:
@@ -453,6 +560,7 @@ class CollectSession:
             except Exception as e:  # noqa: BLE001
                 can_msg = f"CAN reset failed: {e}"
         self.live = False
+        self._estopped = False
         return {"ok": True, "can": can_msg}
 
     # --- queries ----------------------------------------------------------
@@ -493,13 +601,16 @@ class CollectSession:
         return out
 
     def status(self) -> dict:
-        loop, rec = self.loop, self.recorder
+        loop, rec, dep = self.loop, self.recorder, self.deploy_loop
         return {
             "live": self.live,
+            # Live for autonomy: no leaders, no teleop loop. The GUI greys out the
+            # teleop/record controls, which would otherwise 409 on click.
+            "followers_only": self.followers_only,
             # "teleop_running" now means sync is enabled (follower mirroring).
             "teleop_running": bool(loop and loop.sync_enabled),
             "recording": bool(rec and rec.is_recording),
-            "estopped": bool(loop and loop.estopped),
+            "estopped": self._estopped or bool(loop and loop.estopped),
             "powered_off": self.powered_off,
             "current_task": (rec.task_name if rec else None),
             "episodes_done": len(self.list_episodes()),
@@ -508,7 +619,9 @@ class CollectSession:
             "trigger": (round(loop.trigger, 3) if loop else 0.0),
             "cameras": self.camera_descriptors(),
             # Per-unit follower joint vector + leader command, for calibration/debug.
-            "arms": (loop.joint_snapshot() if loop else {}),
+            # A rollout reports its own (same shape, no leader rows) — keyed on the loop
+            # existing, not on `deploying`, which is still False while homing/ramping.
+            "arms": (dep.joint_snapshot() if dep else (loop.joint_snapshot() if loop else {})),
             # Unit roster + most recent teleop-loop error, for the status badge.
             "units": [u.name for u in self.units],
             "last_error": (loop.last_error if loop else None),

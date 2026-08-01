@@ -340,8 +340,16 @@ function connectWS() {
     $("teleop-label").textContent = s.teleop_running ? "Stop Teleop" : "Start Teleop";
     $("btn-teleop").classList.toggle("ghost", s.teleop_running);
     $("btn-teleop").classList.toggle("primary", !s.teleop_running);
+    // A deploy session runs on the follower buses only — there are no leaders to teleop
+    // with and no teleop recorder, so both actions would just 409. Say why instead.
+    const autonomy = !!s.followers_only;
+    const autonomyWhy = "live for autonomy (follower buses only) — Stop the rollout and " +
+      "Reset Session first";
+    $("btn-teleop").disabled = autonomy;
+    $("btn-teleop").title = autonomy ? autonomyWhy : "";
     // Recording is available once the system is live (devices up), not only when synced.
-    $("btn-rec").disabled = !s.live;
+    $("btn-rec").disabled = !s.live || autonomy;
+    $("btn-rec").title = autonomy ? autonomyWhy + " (the rollout records itself)" : "";
 
     // recording state
     const rec = !!s.recording;
@@ -993,6 +1001,11 @@ Promise.all([
 ])
   .then(([cfg, cams]) => {
     renderRail(cfg);
+    // Station default for the Deploy tab's home pose. Pre-filled, not forced: clearing
+    // the field means "don't home" — the server applies no fallback of its own.
+    if (cfg.deploy_home_pose && !$("dp-home").value.trim()) {
+      $("dp-home").value = cfg.deploy_home_pose.join(", ");
+    }
     buildCameras(cams.cameras);
     // Open the cameras for preview right away (no robot/teleop), so tiles go live
     // without clicking Start Teleop. The WS feed then (re)builds the grid.

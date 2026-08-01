@@ -146,6 +146,8 @@ def create_app(
             "task_name": c.task_name,
             "data_format": c.data_format,
             "save_root": c.save_root,
+            # Station default for the Deploy tab's "home pose" field (None = don't home).
+            "deploy_home_pose": c.deploy_home_pose,
             "mock": mock,
             # Dropdown option sets so the rail can render selects without hardcoding.
             "options": {
@@ -195,7 +197,10 @@ def create_app(
             cfg_to_use = apply_station_form(base, form.model_dump()) if form is not None else base
         except ValueError as e:  # e.g. two devices assigned the same CAN bus
             raise HTTPException(status_code=400, detail=str(e))
-        session.start_teleop(cfg_to_use)
+        try:
+            session.start_teleop(cfg_to_use)
+        except RuntimeError as e:  # e.g. live for autonomy — needs a Reset Session first
+            raise HTTPException(status_code=409, detail=str(e))
         return session.status()
 
     @app.post("/api/collect/stop-teleop")

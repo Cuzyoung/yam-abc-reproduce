@@ -211,7 +211,7 @@
       <label class="chk"><input type="checkbox" id="dp-rtc" /> RTC (abc)</label>
       <label class="fld"><span>rollout save path</span>
         <input id="dp-save" placeholder="data/rollouts/&lt;name&gt;" value="data/rollouts/pi0" size="24" /></label>
-      <label class="fld"><span>home pose (optional)</span>
+      <label class="fld" title="Ramp the arms here before the policy takes over, so its first observation is in-distribution. Pre-filled from `deploy_home_pose` in the station YAML; clear it to skip homing."><span>home pose (optional)</span>
         <input id="dp-home" placeholder="14 comma-separated joints" size="38" /></label>
       <label class="fld" title="Safety: cap each arm joint to this speed in rad/s (truncate + warn). Control-rate invariant. 0 disables."><span>clamp rad/s</span>
         <input id="dp-clamp" type="number" step="0.1" min="0" value="1.5" style="width:5em" /></label>

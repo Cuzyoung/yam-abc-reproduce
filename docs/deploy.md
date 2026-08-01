@@ -62,14 +62,32 @@ GPU box: start the server there, set the host to its IP → Load & Run.
 | **server host** | Where the server is: `127.0.0.1` (local) or a remote GPU box's IP. |
 | **port** | Server port (server binds it, client connects to it). |
 | **task instruction** | The prompt sent to the policy. |
-| **Load & Run** | Connect and start the rollout (arm eases to the first action, then runs). |
+| **Load & Run** | Connect and start the rollout. Self-sufficient: from cold it brings the CAN buses up, builds the arms, homes them, then eases into the first action. |
 | **Stop** | Stop the rollout. |
 | **E-STOP** | (Server header, top-right) Immediate stop of the running rollout. |
 | **record rollout** | Log the rollout as episodes (reviewable in the Review tab). |
 | **RTC (abc)** | Real-time chunking mode (abc backend). |
 | **rollout save path** | Where recorded rollouts are written. |
-| **home pose (optional)** | 14 comma-separated joints; ramp to this pose before the policy takes over (keeps the first observation in-distribution). |
+| **home pose (optional)** | 14 comma-separated joints; ramp to this pose before the policy takes over (keeps the first observation in-distribution). Pre-filled from `deploy_home_pose` in the station YAML — clear the field to skip homing. |
 | **clamp rad/s** | Safety cap on arm-joint **speed** in rad/s (truncate + warn), so it is control-rate invariant. `0` disables. Default `1.5`. Typing the old per-step value `0.05` here asks for 0.05 rad/s — 30× slower than intended, and the arm will barely move. |
+
+### Deploy uses the follower buses only
+
+The policy replaces the teaching arm, so a rollout opens **one CAN bus per arm** — `can_left`
+and `can_right` on a bimanual station — not the four that teleop needs. Consequences:
+
+- **The GELLO leaders needn't be plugged in or powered** to run a policy.
+- **From cold** (straight to the Deploy tab), Load & Run brings the buses up, builds only the
+  followers, homes them, then starts the policy. It never engages teleop on the way in, so the
+  arms don't ramp toward the leaders first.
+- **If teleop was already live**, Load & Run hands the arms over: it stops mirroring and closes
+  the two leader buses while the followers stay energized (they never go limp). Teleop cannot
+  resume afterwards — **Stop**, then **Reset Session**, then **Start Teleop** to rebuild the
+  leaders. Until you do, the Start Teleop and Start Recording buttons are greyed out.
+- A **motorized** `yam_lead_*` leader is the exception: it keeps its bus, because closing it
+  would drop gravity compensation and the arm would sag. A warning says so in the log.
+
+The same applies to `yam-abc-deploy`.
 
 The sections below cover the same setup from the command line, plus the per-backend server flags.
 
@@ -170,6 +188,10 @@ instruction** in the **Client** section and click **Load & Run** — the arms ea
 pose, then the policy drives them. (There is no single "Start" button; `Load & Run` stays
 disabled until the server badge is ready.)
 
+You do **not** need to Start Teleop first: Load & Run brings the follower buses up itself. If
+you did start teleop, it releases the leaders on the way in and teleop then needs **Reset
+Session** to come back.
+
 molmoact2 may leave the checkpoint blank, which serves the stock
 `allenai/MolmoAct2-BimanualYAM`. To serve **your own** molmoact2 finetune, first convert the
 OLMo-core checkpoint to HF format with
@@ -190,6 +212,11 @@ Useful flags:
 - `--rtc` — real-time chunking (async, prefix-conditioned), with `--rtc-prefix-length`,
   `--rtc-action-horizon`, `--rtc-lead-steps`.
 - `--ramp-seconds` — ease-in to the first action (default 1.0), so the arm never snaps.
+- `--home-pose` — comma/space-separated joint vector to ramp to before the policy takes over
+  (`[joints…, gripper]` per arm, in `robots` order — 14 values for a bimanual YAM). Defaults to
+  the station's `deploy_home_pose`; pass `--home-pose ""` to skip homing. The CLI twin of the
+  GUI's **home pose**, except that the CLI falls back to the station default while the GUI only
+  pre-fills the field — so an empty GUI field really means "don't home".
 - `--max-joint-speed R` — safety clamp on arm-joint speed in rad/s (default 1.5; truncates
   each step and warns, `<=0` disables). This is the CLI twin of the GUI's **clamp rad/s**. If
   the arm crawls or the log spams `action clamped to ±… rad/step`, this is why.
@@ -222,14 +249,25 @@ was trained on — the same task name you set when collecting (underscores becom
 e.g. `insert the wireless bluetooth earbuds into the charging case`. A different or empty
 prompt is out of distribution and the policy will behave erratically.
 
-For ABC specifically: start the arms near the task's demonstrated home pose.
+For ABC specifically: start the arms near the task's demonstrated home pose. Pin it once as
+`deploy_home_pose` in the station YAML (top-level, next to `control_hz`) and every rollout
+ramps there before the policy runs — read the values off the ARM monitor's `pos` row with the
+arms held at the pose your demonstrations start from, or from an episode's first frame.
 
 ## Safety
 
 - The loop **ramps** from the current pose to the first action over `--ramp-seconds`.
-- GUI **E-STOP** / `Ctrl-C` triggers `estop()` — stop commanding and hard-stop every arm.
+- GUI **E-STOP** / `Ctrl-C` triggers `estop()` — stop commanding and hard-stop every arm. This
+  holds in a deploy-only session too, including after **Stop**, when there is no loop left.
 - Start with the arms in a safe pose and a hand near the e-stop for the first rollouts of
   any new checkpoint.
+- **Load & Run moves the arms before the policy does.** From cold, an unpinned gripper makes
+  i2rt re-measure its travel by driving the jaws into both stops (pin `gripper_limits` in the
+  station YAML to skip it — see [hardware.md](hardware.md)); then the arms ramp to the home
+  pose. Both happen before the first inference.
+- **Reset Session relaxes the arms to zero torque** — they go **limp** and will drop if
+  unsupported. It is the only way back to teleop from a deploy session, so support the arms
+  before clicking it.
 - **If the policy server crashes or drops mid-rollout**, the loop stops commanding and the
   arm **holds at its last commanded pose** (motors stay energized — it is *not* homed or
   released). The GUI shows `stopped · error: …` with that note. To recover: **Reset Session**

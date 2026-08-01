@@ -75,6 +75,40 @@ def test_job_lifecycle(client):
     assert client.post(f"/api/jobs/{jid}/stop").json()["stopped"] is True
 
 
+def test_deploy_session_refuses_teleop_over_http(client):
+    """A rollout runs on the follower buses only, so Start Teleop can't just re-enable
+    sync — it needs a rebuild. The route must say so with a 409, not a 500."""
+    app = client.app
+    app.state.session.go_live(app.state.session.cfg, followers_only=True)
+
+    r = client.post("/api/collect/start-teleop")
+    assert r.status_code == 409
+    assert "Reset Session" in r.json()["detail"]
+
+    status = client.get("/api/collect/status").json()
+    assert status["followers_only"] is True and status["live"] is True
+
+    # Reset Session is the documented way out, and it restores teleop.
+    assert client.post("/api/session/reset").json()["ok"] is True
+    assert client.post("/api/collect/start-teleop").status_code == 200
+    assert client.get("/api/collect/status").json()["followers_only"] is False
+
+
+def test_config_exposes_the_station_home_pose(tmp_path):
+    """The Deploy tab pre-fills its home-pose field from the station config."""
+    from yam_abc_reproduce.config import RobotConfig, StationConfig
+    from yam_abc_reproduce.gui.server import create_app
+
+    pose = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 1.0] * 2
+    cfg = StationConfig(
+        robot=RobotConfig(type="mock", num_arm_joints=6),
+        save_root=str(tmp_path / "episodes"),
+        deploy_home_pose=pose,
+    )
+    with TestClient(create_app(cfg, mock=True)) as c:
+        assert c.get("/api/config").json()["deploy_home_pose"] == pose
+
+
 def test_openpi_train_command_makes_gcsfs_proxy_aware():
     """The openpi train command must export FSSPEC_GS as a *shell-quoted JSON dict*.
 

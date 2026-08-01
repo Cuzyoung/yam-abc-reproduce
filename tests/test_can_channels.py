@@ -114,8 +114,9 @@ def test_rail_round_trips_a_channel_and_a_cleared_channel():
     assert controller_channel_for(ct) == "can_lead_l"
 
 
-def test_runtime_opens_the_configured_channels(monkeypatch):
-    """The follower and leader drivers get the resolved bus, not the type default."""
+def _stub_adapter(monkeypatch) -> dict[str, str]:
+    """Stub out the i2rt boundary and return the dict recording which bus each
+    device driver was opened on."""
     opened: dict[str, str] = {}
 
     def fake_robot(**kw):
@@ -131,13 +132,48 @@ def test_runtime_opens_the_configured_channels(monkeypatch):
     stub.YamLeaderArm = fake_leader
     stub.YamTeleop = lambda **kw: types.SimpleNamespace()
     monkeypatch.setitem(sys.modules, "yam_abc_reproduce.robot.yam_adapter", stub)
+    return opened
 
-    cfg = StationConfig(
+
+def _one_arm_station() -> StationConfig:
+    return StationConfig(
         robot=RobotConfig(
             type="yam",
             robots=[RobotUnitConfig("yam_left", "flexible_4310", channel="can2")],
             controllers=[ControllerConfig("yam_lead_left", "yam_left", channel="can3")],
         )
     )
-    assert [u.name for u in build_arm_units(cfg)] == ["left"]
+
+
+def test_runtime_opens_the_configured_channels(monkeypatch):
+    """The follower and leader drivers get the resolved bus, not the type default."""
+    opened = _stub_adapter(monkeypatch)
+    assert [u.name for u in build_arm_units(_one_arm_station())] == ["left"]
     assert opened == {"follower": "can2", "leader": "can3"}
+
+
+def test_followers_only_opens_no_leader_bus(monkeypatch):
+    """Autonomy commands the followers, so a followers-only build opens one bus per
+    arm and leaves the leaders (and their buses) alone."""
+    opened = _stub_adapter(monkeypatch)
+    (unit,) = build_arm_units(_one_arm_station(), followers_only=True)
+    assert opened == {"follower": "can2"}  # no "leader" key: never constructed
+    assert unit.agent is None
+
+
+def test_followers_only_needs_no_controller_at_all(monkeypatch):
+    """A station with the leaders unplugged (and unconfigured) can still deploy."""
+    opened = _stub_adapter(monkeypatch)
+    cfg = StationConfig(
+        robot=RobotConfig(type="yam", robots=[RobotUnitConfig("yam_right")], controllers=[])
+    )
+    (unit,) = build_arm_units(cfg, followers_only=True)
+    assert opened == {"follower": "can_right"}
+    assert unit.agent is None
+
+
+def test_followers_only_on_the_mock_path():
+    cfg = StationConfig(robot=RobotConfig(type="mock", num_arm_joints=6))
+    units = build_arm_units(cfg, mock=True, followers_only=True)
+    assert [u.name for u in units] == ["left", "right"]
+    assert [u.agent for u in units] == [None, None]

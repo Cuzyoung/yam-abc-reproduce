@@ -251,6 +251,12 @@ class StationConfig:
     save_root: str = "data/episodes"
     task_name: str = "pick_and_place"
     data_format: str = "default"  # default on-disk format for new episodes
+    # Pose the followers ramp to before a policy takes over, so its first observation
+    # is in-distribution. Per-arm ``[joints..., gripper]`` concatenated in ``robots``
+    # order -- the same layout as the policy state vector, so 14 values for a 2-arm YAM
+    # (gripper normalized [0, 1]). This is the default the GUI's Deploy tab pre-fills
+    # and the CLI's ``--home-pose`` falls back to; clearing the field skips homing.
+    deploy_home_pose: list[float] | None = None
 
 
 def load_yaml(path: str | Path) -> dict[str, Any]:

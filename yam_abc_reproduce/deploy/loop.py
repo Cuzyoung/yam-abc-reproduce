@@ -61,6 +61,7 @@ class DeployLoop:
         self._thread: threading.Thread | None = None
         self.actual_hz = 0.0
         self._last_action: dict[str, np.ndarray] = {}
+        self._last_obs: dict[str, dict] = {}  # cached per-arm reads, for joint_snapshot()
         self._recorder = None  # optional EpisodeRecorder to log the rollout
         self.last_error: str | None = None  # surfaces a rollout-thread crash to the GUI
 
@@ -102,6 +103,9 @@ class DeployLoop:
             if fr is not None:
                 frames[w.name] = fr
         per_arm_obs = [u.robot.get_observations() for u in self.units]
+        # Cached here rather than in _step() so the GUI's arm monitor stays live during
+        # move_to_home() and the ramp too, not just once the rollout is running.
+        self._last_obs = {u.name: per_arm_obs[i] for i, u in enumerate(self.units)}
         return frames, per_arm_obs
 
     def _command(self, cmds: list[np.ndarray]) -> None:
@@ -132,7 +136,30 @@ class DeployLoop:
                       f"commanded a large jump (likely out of distribution)", flush=True)
         return out
 
-    def _validate_state_dim(self) -> None:
+    def joint_snapshot(self) -> dict:
+        """Per-unit view of the last read — no CAN access. Same shape as
+        ``ControlLoop.joint_snapshot`` so the GUI's arm monitor renders a rollout
+        unchanged: ``follower`` is the observed pose and ``leader_cmd`` the commanded
+        policy action. The leader rows are always None — autonomy has no leader.
+        """
+        def _vec(a):
+            return None if a is None else [round(float(x), 4) for x in list(a)]
+
+        out: dict = {}
+        for u in self.units:
+            o = self._last_obs.get(u.name) or {}
+            jp, gp = o.get("joint_pos"), o.get("gripper_pos")
+            out[u.name] = {
+                "follower": (None if jp is None else _vec(jp) + (_vec(gp) or [])),
+                "leader_cmd": _vec(self._last_action.get(u.name)),
+                "leader_buttons": None,
+                "leader_grip": None,
+                "leader_raw": None,
+                "leader_cal": None,
+            }
+        return out
+
+    def validate_state_dim(self) -> None:
         """At startup, compare the server's advertised state_dim to what this station
         produces and raise a clear message on mismatch."""
         expected = (getattr(self.client, "metadata", None) or {}).get("state_dim")
@@ -218,11 +245,15 @@ class DeployLoop:
             self._sleep_to_rate(t0)
 
     # --- run modes ---------------------------------------------------------
-    def run_for(self, seconds: float, ramp_seconds: float = 1.0) -> None:
-        """Synchronous rollout for ``seconds`` (CLI path)."""
+    def run_for(self, seconds: float, ramp_seconds: float = 1.0, home_pose=None) -> None:
+        """Synchronous rollout for ``seconds`` (CLI path). ``home_pose`` ramps the
+        followers there first, after the cameras are up so the arm monitor and the
+        recorder see the same stream the rollout will."""
         self._start_cameras()
         try:
-            self._validate_state_dim()
+            self.validate_state_dim()
+            if home_pose:
+                self.move_to_home(home_pose)
             print("[yam-abc] first inference: server is JIT-compiling, can take 1-2 min...", flush=True)
             self.ramp_to_first_action(ramp_seconds)
             end = time.time() + seconds
@@ -238,7 +269,7 @@ class DeployLoop:
         if self._running:
             return
         self._start_cameras()
-        self._validate_state_dim()
+        self.validate_state_dim()
         print("[yam-abc] first inference: server is JIT-compiling, can take 1-2 min "
               "(arm eases to the start pose then pauses — not a hang)...", flush=True)
         self.ramp_to_first_action(ramp_seconds)
@@ -266,6 +297,9 @@ class DeployLoop:
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             self._thread = None
+        # Nothing is being commanded any more; drop the cached action so the GUI's
+        # arm monitor doesn't keep showing a live-looking one (ControlLoop does the same).
+        self._last_action = {}
         self._stop_cameras()
 
     def estop(self) -> None:
@@ -274,3 +308,9 @@ class DeployLoop:
         self._running = False
         for u in self.units:
             u.robot.stop()
+        # Join only after the arms are stopped, so the rollout thread can't slip one
+        # more command in between (it bails on _estopped at the top of _step).
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+        self._last_action = {}

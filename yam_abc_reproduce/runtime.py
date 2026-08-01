@@ -23,11 +23,15 @@ from .robot.mock_robot import MockRobot, MockTeleop
 @dataclass
 class ArmUnit:
     """One driven teleop pair: a follower robot + its teleop agent (the agent
-    holds the leader). ``name`` is the schema prefix used when recording."""
+    holds the leader). ``name`` is the schema prefix used when recording.
+
+    ``agent`` is None on a followers-only build (see ``build_arm_units``): autonomy
+    drives the follower from a policy, so no leader is opened. ``DeployLoop`` uses
+    only ``robot``/``name``; ``ControlLoop`` requires the agent."""
 
     name: str
     robot: RobotInterface
-    agent: TeleopAgent
+    agent: TeleopAgent | None
 
 
 def _arm_name(robot_type: str) -> str:
@@ -59,11 +63,16 @@ def _report_gripper_travel(name: str, robot: RobotUnitConfig, limits: list[float
         )
 
 
-def build_arm_units(cfg: StationConfig, mock: bool = False) -> list[ArmUnit]:
+def build_arm_units(
+    cfg: StationConfig, mock: bool = False, followers_only: bool = False
+) -> list[ArmUnit]:
     """Build one ArmUnit per configured robot (+ the controller bound to it).
 
     Multi-arm: every ``cfg.robot.robots`` entry becomes a driven pair. Each
-    device's type maps to its CAN bus; leader->follower is an identity map (both are YAM arms). 
+    device's type maps to its CAN bus; leader->follower is an identity map (both are YAM arms).
+
+    ``followers_only`` skips the leaders entirely (``agent`` is None), so an
+    autonomous rollout opens only the follower buses -- one per arm instead of two.
     """
     n = cfg.robot.num_arm_joints
     robots = cfg.robot.robots or [RobotUnitConfig()]
@@ -72,7 +81,8 @@ def build_arm_units(cfg: StationConfig, mock: bool = False) -> list[ArmUnit]:
         units = []
         for r in robots:
             robot = MockRobot(num_arm_joints=n)
-            units.append(ArmUnit(_arm_name(r.type), robot, MockTeleop(robot, num_arm_joints=n)))
+            agent = None if followers_only else MockTeleop(robot, num_arm_joints=n)
+            units.append(ArmUnit(_arm_name(r.type), robot, agent))
         return units
 
     # Hardware path: the single i2rt boundary.
@@ -109,9 +119,17 @@ def build_arm_units(cfg: StationConfig, mock: bool = False) -> list[ArmUnit]:
     units: list[ArmUnit] = []
     opened: list = []  # every device with a stop(), in open order
     for r in robots:
-        controller = cfg.robot.controller_for(r)
-        passive = is_passive_gello(controller.type)
+        controller = None if followers_only else cfg.robot.controller_for(r)
         try:
+            if r.gripper_limits is None:
+                # i2rt re-measures an unpinned gripper by driving the jaws into both
+                # stops. Say so first: on a cold Load & Run this sweep is the arm's
+                # first motion, and _report_gripper_travel only logs once it's done.
+                logging.info(
+                    "%s follower gripper (%s): measuring travel — the jaws will move to "
+                    "both stops. Pin `gripper_limits` in the station config to skip this.",
+                    _arm_name(r.type), r.gripper,
+                )
             follower = YamRobot(
                 channel=robot_channel_for(r),
                 gripper_type=r.gripper,
@@ -122,22 +140,26 @@ def build_arm_units(cfg: StationConfig, mock: bool = False) -> list[ArmUnit]:
             )
             opened.append(follower)
             _report_gripper_travel(_arm_name(r.type), r, follower.gripper_limits())
-            leader = _build_leader(controller)
-            opened.append(leader)
+            leader = None if controller is None else _build_leader(controller)
+            if leader is not None:
+                opened.append(leader)
         except Exception as exc:
             for d in reversed(opened):
                 try:
                     d.stop()
                 except Exception:
                     pass
+            devices = f"follower={r.type}->{robot_channel_for(r)}"
+            if controller is not None:
+                devices += f", leader={controller.type}->{controller_channel_for(controller)}"
             raise RuntimeError(
-                f"failed to build arm {_arm_name(r.type)!r} "
-                f"(follower={r.type}->{robot_channel_for(r)}, "
-                f"leader={controller.type}->{controller_channel_for(controller)}): {exc}"
+                f"failed to build arm {_arm_name(r.type)!r} ({devices}): {exc}"
             ) from exc
-        # Passive GELLO has no motors: force bilateral off regardless of config.
-        kp = 0.0 if passive else cfg.robot.bilateral_kp
-        agent = YamTeleop(leader=leader, follower=follower, bilateral_kp=kp)
+        agent = None
+        if leader is not None:
+            # Passive GELLO has no motors: force bilateral off regardless of config.
+            kp = 0.0 if is_passive_gello(controller.type) else cfg.robot.bilateral_kp
+            agent = YamTeleop(leader=leader, follower=follower, bilateral_kp=kp)
         units.append(ArmUnit(_arm_name(r.type), follower, agent))
     return units
 
