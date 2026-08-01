@@ -6968,6 +6968,7 @@ name = "yam-abc-reproduce"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "av" },
     { name = "i2rt" },
     { name = "numpy" },
     { name = "pyyaml" },
@@ -6975,7 +6976,6 @@ dependencies = [
 
 [package.optional-dependencies]
 abc = [
-    { name = "av" },
     { name = "mcap" },
     { name = "mcap-protobuf-support" },
     { name = "protobuf", version = "6.33.6", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'group-17-yam-abc-reproduce-openpi' or (extra == 'extra-17-yam-abc-reproduce-convert' and extra == 'group-17-yam-abc-reproduce-molmoact2') or (extra == 'extra-17-yam-abc-reproduce-lerobot' and extra == 'group-17-yam-abc-reproduce-molmoact2') or (extra == 'group-17-yam-abc-reproduce-abc-policy' and extra == 'group-17-yam-abc-reproduce-molmoact2') or (extra == 'group-17-yam-abc-reproduce-abc-policy' and extra == 'group-17-yam-abc-reproduce-molmoact2-train') or (extra == 'group-17-yam-abc-reproduce-molmoact2' and extra == 'group-17-yam-abc-reproduce-molmoact2-train')" },
@@ -6987,7 +6987,6 @@ camera = [
     { name = "pyudev" },
 ]
 convert = [
-    { name = "av" },
     { name = "lerobot", version = "0.5.1", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-17-yam-abc-reproduce-convert' and extra == 'group-17-yam-abc-reproduce-molmoact2') or (extra == 'extra-17-yam-abc-reproduce-lerobot' and extra == 'group-17-yam-abc-reproduce-molmoact2') or (extra == 'group-17-yam-abc-reproduce-abc-policy' and extra == 'group-17-yam-abc-reproduce-molmoact2') or (extra == 'group-17-yam-abc-reproduce-abc-policy' and extra == 'group-17-yam-abc-reproduce-molmoact2-train') or (extra == 'group-17-yam-abc-reproduce-abc-policy' and extra == 'group-17-yam-abc-reproduce-openpi') or (extra == 'group-17-yam-abc-reproduce-molmoact2' and extra == 'group-17-yam-abc-reproduce-molmoact2-train') or (extra == 'group-17-yam-abc-reproduce-molmoact2' and extra == 'group-17-yam-abc-reproduce-openpi') or (extra == 'group-17-yam-abc-reproduce-molmoact2-train' and extra == 'group-17-yam-abc-reproduce-openpi') or (extra == 'extra-17-yam-abc-reproduce-convert' and extra != 'group-17-yam-abc-reproduce-molmoact2-train' and extra == 'group-17-yam-abc-reproduce-openpi') or (extra == 'extra-17-yam-abc-reproduce-convert' and extra != 'group-17-yam-abc-reproduce-abc-policy' and extra == 'group-17-yam-abc-reproduce-openpi')" },
     { name = "lerobot", version = "0.6.0", source = { registry = "https://pypi.org/simple" }, extra = ["dataset"], marker = "(extra == 'extra-17-yam-abc-reproduce-convert' and extra == 'group-17-yam-abc-reproduce-abc-policy') or (extra == 'extra-17-yam-abc-reproduce-convert' and extra == 'group-17-yam-abc-reproduce-molmoact2') or (extra == 'extra-17-yam-abc-reproduce-convert' and extra == 'group-17-yam-abc-reproduce-molmoact2-train') or (extra == 'extra-17-yam-abc-reproduce-convert' and extra != 'group-17-yam-abc-reproduce-openpi') or (extra == 'extra-17-yam-abc-reproduce-lerobot' and extra == 'group-17-yam-abc-reproduce-molmoact2') or (extra == 'group-17-yam-abc-reproduce-abc-policy' and extra == 'group-17-yam-abc-reproduce-molmoact2') or (extra == 'group-17-yam-abc-reproduce-abc-policy' and extra == 'group-17-yam-abc-reproduce-molmoact2-train') or (extra == 'group-17-yam-abc-reproduce-abc-policy' and extra == 'group-17-yam-abc-reproduce-openpi') or (extra == 'group-17-yam-abc-reproduce-molmoact2' and extra == 'group-17-yam-abc-reproduce-molmoact2-train') or (extra == 'group-17-yam-abc-reproduce-molmoact2' and extra == 'group-17-yam-abc-reproduce-openpi') or (extra == 'group-17-yam-abc-reproduce-molmoact2-train' and extra == 'group-17-yam-abc-reproduce-openpi')" },
     { name = "mcap" },
@@ -7074,8 +7073,7 @@ openpi = [
 
 [package.metadata]
 requires-dist = [
-    { name = "av", marker = "extra == 'abc'", specifier = ">=12" },
-    { name = "av", marker = "extra == 'convert'", specifier = ">=12" },
+    { name = "av", specifier = ">=12" },
     { name = "fastapi", marker = "extra == 'gui'", specifier = ">=0.110" },
     { name = "i2rt", editable = "third_party/i2rt" },
     { name = "lerobot", extras = ["dataset"], marker = "extra == 'convert'", specifier = ">=0.5" },

@@ -103,30 +103,42 @@ def _read_topic(mcap_path: Path, topic: str):
 
 def _mp4_to_h264_packets(mp4_path: Path, fps: int = 30) -> list[bytes]:
     """Decode a source mp4 and re-encode to an Annex-B H.264 elementary stream,
-    one packet (access unit) per frame. bf=0 keeps packet order == frame order;
-    repeat-headers puts SPS/PPS on every keyframe so the concatenated stream stays
-    decodable (same convention export_mcap.py assumes when it re-reads the frames)."""
+    one packet (access unit) per frame. The encoder is whichever ``codec`` probed (NVENC
+    where available); ``per_frame_packets`` supplies bf=0 + repeat-headers, so packet order
+    == frame order and SPS/PPS repeat on every keyframe (the convention export_mcap.py
+    assumes when it re-reads the frames). Frames are streamed rather than collected, so an
+    episode never has to fit in memory twice."""
     import av
-    inc = av.open(str(mp4_path))
+
+    from yam_abc_reproduce.data import codec
+
+    with av.open(str(mp4_path)) as probe:
+        hw = codec.hw_decoder() if probe.streams.video[0].codec_context.name == "h264" else None
+
     buf = io.BytesIO()
-    out = av.open(buf, mode="w", format="h264")
-    ost = None
     packets: list[bytes] = []
-    for frame in inc.decode(inc.streams.video[0]):
-        arr = frame.to_ndarray(format="rgb24")
-        if ost is None:
-            h, w = arr.shape[:2]
-            ost = out.add_stream("libx264", rate=fps)
-            ost.width, ost.height, ost.pix_fmt = w, h, "yuv420p"
-            ost.options = {"bf": "0", "x264-params": "repeat-headers=1"}
-        vf = av.VideoFrame.from_ndarray(np.ascontiguousarray(arr), format="rgb24")
-        for pkt in ost.encode(vf):
-            packets.append(bytes(pkt))
-    if ost is not None:
-        for pkt in ost.encode():  # flush encoder lookahead
-            packets.append(bytes(pkt))
-    out.close()
-    inc.close()
+    n_frames = 0
+    with av.open(str(mp4_path), hwaccel=hw) as inc, av.open(buf, mode="w", format="h264") as out:
+        ost = None
+        for frame in inc.decode(inc.streams.video[0]):
+            arr = frame.to_ndarray(format="rgb24")
+            if ost is None:
+                h, w = arr.shape[:2]
+                ost = codec.open_stream(
+                    out, width=w, height=h, fps=fps, per_frame_packets=True
+                )
+            vf = av.VideoFrame.from_ndarray(np.ascontiguousarray(arr), format="rgb24")
+            packets.extend(bytes(pkt) for pkt in ost.encode(vf))
+            n_frames += 1
+        if ost is not None:
+            packets.extend(bytes(pkt) for pkt in ost.encode())  # flush lookahead
+    # export_mcap.py indexes message i as frame i; anything else silently misaligns video
+    # against the state/action arrays.
+    if len(packets) != n_frames:
+        raise RuntimeError(
+            f"encoder emitted {len(packets)} packets for {n_frames} frames in {mp4_path}; "
+            f"ABC needs exactly one per frame. Retry with YAM_ABC_VIDEO_ENCODER=libx264."
+        )
     return packets
 
 

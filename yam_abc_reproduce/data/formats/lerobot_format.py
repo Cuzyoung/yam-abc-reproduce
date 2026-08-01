@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from .. import codec
 from ..schema import (
     EpisodeMeta,
     action_gripper_key,
@@ -80,18 +81,50 @@ class LeRobotFormat:
         feats["action"] = {"dtype": "float32", "shape": (state_dim,), "names": names}
         return feats
 
+    @staticmethod
+    def _rgb_encoder():
+        """Hand LeRobot a hardware encoder only once one has really been proven to work.
+
+        LeRobot's own ``vcodec="auto"`` is not usable here: it selects on
+        ``get_codec(name) is not None`` (``lerobot/datasets/pyav_utils.py``), a descriptor
+        lookup that answers yes to ``h264_nvenc`` on any box whose FFmpeg was *built* with
+        NVENC -- GPU-less ones included, where the encode then dies mid-conversion with
+        ``Operation not permitted: avcodec_open2(h264_nvenc)``. Our probe opens the encoder
+        for real, so pass its answer explicitly.
+
+        With no hardware we return None and leave LeRobot on its libsvtav1 default, which is
+        a better software codec than anything we would substitute.
+
+        ``crf`` is retuned for NVENC because LeRobot feeds it straight through as an H.264
+        ``qp`` (``configs/video.py:get_codec_options``), and its default of 30 is an AV1
+        quality number -- as a qp it is visibly worse. 23 is the rough H.264 equivalent.
+
+        The parameter is newer than our ``lerobot>=0.5`` floor (an openpi sync pins 0.5.1,
+        which has no ``rgb_encoder``), so when it is missing we let LeRobot default.
+        """
+        try:
+            from lerobot.configs.video import RGBEncoderConfig
+        except ImportError:
+            return None
+        chosen = codec.encoder()
+        if chosen == "libx264":
+            return None
+        return RGBEncoderConfig(vcodec=chosen, crf=23)
+
     def _ensure_dataset(self, meta: EpisodeMeta) -> None:
         if self._ds is not None:
             return
         from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
         self._fps = max(1, int(round(meta.control_hz)))
+        encoder = self._rgb_encoder()
         self._ds = LeRobotDataset.create(
             repo_id=self._repo_id,
             fps=self._fps,
             features=self._build_features(meta),
             root=self._out,
             use_videos=True,
+            **({"rgb_encoder": encoder} if encoder is not None else {}),
         )
 
     def add_episode(self, meta: EpisodeMeta, buffers: dict) -> None:

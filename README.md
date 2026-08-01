@@ -64,7 +64,7 @@ Install — everything except a policy backend. The whole flow is driven by
 release — tested on 0.9.x.
 ```bash
 cd yam-abc-reproduce
-sudo apt install build-essential python3-dev ffmpeg   # i2rt builds ruckig from source; ffmpeg for Review video
+sudo apt install build-essential python3-dev ffmpeg   # i2rt builds ruckig from source; ffmpeg for the ABC cache build
 uv sync --all-extras
 sudo bash scripts/setup_can_sudoers.sh   # bring CAN up without a sudo prompt at runtime
 ```
@@ -100,9 +100,13 @@ Three things worth knowing:
 - **`uv sync` prunes.** The venv is made to match *exactly* what you list, so anything left
   off the command line is uninstalled — the `--group` included. `--all-extras` covers the
   extras half in one flag; the backend still has to be repeated each time.
-- **Review needs system `ffmpeg`, not the `convert` extra.** The Review tab shells out to
-  `ffmpeg` to transcode episode video; without it previews are silently black. `convert` is
-  only for building LeRobot/ABC datasets.
+- **Video is a base dependency, not an extra.** The recorder writes H.264 through PyAV
+  (`av`), so it is installed on every box rather than hidden behind `camera`/`convert` — a
+  station that only records still needs to encode. Where a GPU is present, encoding and
+  decoding use **NVENC/NVDEC** automatically; see
+  [Video encoding](docs/collect.md#video-encoding). System `ffmpeg` is no longer part of
+  this path (Review used to shell out to it) and is now only needed for the ABC
+  training-cache build.
 - **`--no-default-groups`** drops the `dev` tools. On a robot host that only teleoperates and
   talks to a remote policy server, that plus the client extras is the lean install:
   ```bash
@@ -197,8 +201,8 @@ rollout with the arms in a safe pose. See the safety notes in each guide.
 ## Common Issues
 1. i2rt pulls in `ruckig`, which ships no prebuilt wheel and compiles C++ at install time, so
 `uv sync` needs system build tools — on *every* install, since i2rt is a base dependency.
-ffmpeg is separate — the Review tab transcodes episode
-video with it, and without ffmpeg previews are silently black. `linux-headers` is for the CAN
+ffmpeg is separate — recording and Review use PyAV, but abc's `export_mcap.py` shells out to
+system `ffmpeg`/`ffprobe` when building the training cache. `linux-headers` is for the CAN
 driver, not the build:
 ```bash
 sudo apt install build-essential python3-dev linux-headers-$(uname -r) ffmpeg

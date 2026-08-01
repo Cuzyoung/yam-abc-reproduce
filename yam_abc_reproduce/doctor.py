@@ -219,8 +219,11 @@ def check_gpu() -> list[Finding]:
 
 def check_system(repo_root: Path, expected_ch: dict[str, str]) -> list[Finding]:
     out = []
+    # Recording and Review go through PyAV now, so a missing system ffmpeg no longer blanks
+    # previews. It is still what abc's export_mcap.py shells out to when building the
+    # training cache.
     out.append(Finding("sys.ffmpeg", PASS, "found") if shutil.which("ffmpeg") else
-               Finding("sys.ffmpeg", WARN, "not found — Review video previews will be blank",
+               Finding("sys.ffmpeg", WARN, "not found — the ABC training-cache build needs it",
                        "sudo apt install ffmpeg"))
     # /etc/sudoers.d is often 0750 root:root — stat may be denied for normal users.
     # sudo -n is the authoritative, permission-free probe: can we bring a CAN

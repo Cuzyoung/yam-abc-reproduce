@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import subprocess
 import threading
 from pathlib import Path
 
@@ -34,6 +33,7 @@ from ..config import (
     robot_channel,
     save_cameras_yaml,
 )
+from ..data import video
 from ..robot.can_bus import list_can_interfaces
 from . import convert_progress, gpus
 from .jobs import JobManager
@@ -314,8 +314,11 @@ def create_app(
         src = d / f"{safe}-images-rgb.mp4"
         if not src.exists():
             raise HTTPException(status_code=404, detail="video not found")
-        # The recorder writes mp4v (MPEG-4 Part 2), which browsers can't play in a
-        # <video> tag. Serve a cached H.264 transcode (made once via system ffmpeg).
+        # The recorder writes H.264, which a <video> tag plays as-is. Episodes recorded
+        # before that change are MPEG-4 Part 2, which browsers cannot play, so those (and
+        # only those) get a cached H.264 copy alongside them.
+        if video.video_codec_name(src) == "h264":
+            return FileResponse(str(src), media_type="video/mp4")
         h264 = d / f"{safe}-images-rgb.h264.mp4"
         stale = (not h264.exists()) or (h264.stat().st_mtime < src.stat().st_mtime)
         if stale:
@@ -323,12 +326,7 @@ def create_app(
                 if (not h264.exists()) or (h264.stat().st_mtime < src.stat().st_mtime):
                     tmp = h264.with_suffix(".tmp.mp4")
                     try:
-                        subprocess.run(
-                            ["ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
-                             "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                             "-movflags", "+faststart", str(tmp)],
-                            check=True, timeout=180,
-                        )
+                        video.transcode_to_h264(src, tmp)
                         tmp.replace(h264)
                     except Exception:
                         tmp.unlink(missing_ok=True)

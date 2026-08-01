@@ -4,12 +4,13 @@ Teleoperate the arms to record demonstration episodes, then sanity-check them be
 training. Assumes the station is up — see [hardware.md](hardware.md); run everything from
 the repo root with the venv active. Next step: [training.md](training.md).
 
-Collect and Review need the `camera` and `gui` extras (plus system `ffmpeg`, which the Review
-tab shells out to for video previews). Add `--extra convert` if you'll also build LeRobot/ABC
-datasets here — see [What to sync for what](../README.md#extras-table):
+Collect and Review need the `camera` and `gui` extras. Video encoding is a base dependency
+(PyAV), so there is no system `ffmpeg` to install for recording or previews. Add
+`--extra convert` if you'll also build LeRobot/ABC datasets here — see
+[What to sync for what](../README.md#extras-table):
 
 ```bash
-sudo apt install build-essential python3-dev ffmpeg   # i2rt compiles ruckig from source
+sudo apt install build-essential python3-dev   # i2rt compiles ruckig from source
 uv sync --extra camera --extra gui
 yam-abc-gui          # http://localhost:8042 ; the Collect tab opens by default
 ```
@@ -106,3 +107,45 @@ implausible actions, and delete bad episodes so they don't reach training.
 | **arm** select | Which arm's joint/gripper curves to plot. |
 | joint plot | The recorded **action** (leader command) per arm joint plus the gripper command, over the episode — axes read `action joints (rad)` / `gripper [0,1]`. Follower state is recorded but not plotted. |
 | flags | Auto-computed quality flags for the episode. |
+
+<a id="video-encoding"></a>
+## Video encoding
+
+Episodes are written as **H.264 MP4** (`<role>-images-rgb.mp4`), one file per camera, encoded
+once when you press stop rather than per frame during teleop.
+
+Which encoder does the work is **probed at startup, not configured**. `data/codec.py` tries
+`h264_nvenc` first and falls back to `libx264`, and it decides by actually opening the codec
+and pushing a frame through it. A name check is not enough: `h264_nvenc` is listed on any box
+whose FFmpeg was *built* with NVENC, including ones with no NVIDIA card, where it only fails
+once encoding starts. Decoding follows the same rule and uses NVDEC when it is genuinely
+available. The first encode of a process logs what it settled on:
+
+```
+[yam-abc] video encoder: h264_nvenc
+[yam-abc] video decode: cuda (hardware)
+```
+
+Everything runs through PyAV, which bundles its own FFmpeg — so none of this depends on the
+system `ffmpeg`, which on Ubuntu 22.04 is 4.4.2 and cannot decode H.264 on Blackwell cards at
+all. Two consequences worth knowing:
+
+- **NVENC will not encode anything narrower than ~145 px.** Real camera frames are far above
+  that, but if one is not, the writer says so and uses `libx264` for that stream:
+  `[yam-abc] h264_nvenc refused 96x96; using libx264`.
+- **Converted datasets can differ by machine.** `--to lerobot` hands LeRobot the probed
+  encoder, so a GPU box writes H.264 and a CPU box writes LeRobot's default AV1. Both decode
+  fine and the codec is recorded in the dataset's `meta/info.json`.
+
+To pin it — for a reproducible dataset, or to rule the GPU out while debugging:
+
+```bash
+YAM_ABC_VIDEO_ENCODER=libx264 yam-abc-gui     # auto (default) | libx264 | h264_nvenc
+YAM_ABC_VIDEO_HWDECODE=0 yam-abc-gui          # auto (default) | 0 | 1
+```
+
+Setting either to an explicit value makes it an assertion rather than a preference: asking for
+hardware that is not there fails loudly instead of quietly running on the CPU.
+
+Episodes recorded before this change are MPEG-4 Part 2 and stay readable — the Review tab
+transcodes those to a cached `*.h264.mp4` for the browser, and skips that entirely for H.264.

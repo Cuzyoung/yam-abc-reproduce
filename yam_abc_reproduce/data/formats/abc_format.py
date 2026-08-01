@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .. import codec
 from ..schema import (
     EpisodeMeta,
     action_gripper_key,
@@ -59,25 +60,32 @@ def _load_message_classes() -> dict:
 
 def _h264_packets(frames: list, fps: int) -> list[bytes]:
     """Encode a list of HxWx3 RGB uint8 frames to an Annex-B H.264 elementary
-    stream and return one packet (access unit) per frame. bf=0 keeps packet order
-    equal to frame order; repeat-headers puts SPS/PPS on every keyframe so the
-    concatenated stream stays decodable (matches ABC's per-frame CompressedVideo)."""
+    stream and return one packet (access unit) per frame. The encoder is whichever
+    ``codec`` probed (NVENC where available); ``per_frame_packets`` supplies the bf=0 +
+    repeat-headers options that keep packet order equal to frame order and put SPS/PPS on
+    every keyframe, so the concatenated stream stays decodable (matches ABC's per-frame
+    CompressedVideo)."""
     import av
 
     h, w = frames[0].shape[:2]
     buf = io.BytesIO()
-    container = av.open(buf, mode="w", format="h264")
-    stream = container.add_stream("libx264", rate=fps)
-    stream.width, stream.height, stream.pix_fmt = w, h, "yuv420p"
-    stream.options = {"bf": "0", "x264-params": "repeat-headers=1"}
-    packets: list[bytes] = []
-    for fr in frames:
-        vf = av.VideoFrame.from_ndarray(np.ascontiguousarray(fr), format="rgb24")
-        for pkt in stream.encode(vf):
-            packets.append(bytes(pkt))
-    for pkt in stream.encode():  # flush encoder lookahead
-        packets.append(bytes(pkt))
-    container.close()
+    with av.open(buf, mode="w", format="h264") as container:
+        stream = codec.open_stream(
+            container, width=w, height=h, fps=fps, per_frame_packets=True
+        )
+        packets: list[bytes] = []
+        for fr in frames:
+            vf = av.VideoFrame.from_ndarray(np.ascontiguousarray(fr), format="rgb24")
+            packets.extend(bytes(pkt) for pkt in stream.encode(vf))
+        packets.extend(bytes(pkt) for pkt in stream.encode())  # flush lookahead
+    # The reader indexes message i as frame i, so anything other than one packet per frame
+    # silently misaligns video against the state/action arrays. Refuse to write that.
+    if len(packets) != len(frames):
+        raise RuntimeError(
+            f"{stream.codec_context.name} emitted {len(packets)} packets for {len(frames)} "
+            f"frames; ABC needs exactly one per frame. Force the reference encoder with "
+            f"YAM_ABC_VIDEO_ENCODER=libx264 and report this."
+        )
     return packets
 
 
