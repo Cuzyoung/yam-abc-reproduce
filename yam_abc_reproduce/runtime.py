@@ -137,6 +137,7 @@ def build_arm_units(
                 arm_type=cfg.robot.arm_type,
                 ee_mass=cfg.robot.ee_mass,
                 gripper_limits=r.gripper_limits,
+                gripper_force_limit=cfg.robot.gripper_force_limit,
             )
             opened.append(follower)
             _report_gripper_travel(_arm_name(r.type), r, follower.gripper_limits())
@@ -159,7 +160,14 @@ def build_arm_units(
         if leader is not None:
             # Passive GELLO has no motors: force bilateral off regardless of config.
             kp = 0.0 if is_passive_gello(controller.type) else cfg.robot.bilateral_kp
-            agent = YamTeleop(leader=leader, follower=follower, bilateral_kp=kp)
+            agent = YamTeleop(
+                leader=leader,
+                follower=follower,
+                bilateral_kp=kp,
+                gripper_mode=cfg.robot.leader_gripper_mode,
+                control_hz=cfg.control_hz,
+                gripper_close_duration_s=cfg.robot.gripper_close_duration_s,
+            )
         units.append(ArmUnit(_arm_name(r.type), follower, agent))
     return units
 

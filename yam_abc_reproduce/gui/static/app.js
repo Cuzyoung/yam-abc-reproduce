@@ -24,6 +24,9 @@ document.querySelectorAll(".tabs button").forEach((btn) => {
 
 // --- station config rail (editable form; applied to the session on Start Teleop) --
 let OPTS = { controller_type: [], robot_type: [], gripper: [], camera_type: [], camera_role: [], data_format: [] };
+let _recordOptionsTimer = null;
+let _lastSavedEpisodeShown = null;
+let _lastRecordTaskRequest = 0;
 // Live-hardware scan (/api/cameras/detect) so the rail's serial pickers offer real
 // devices instead of hand-typed serials. Refreshed at boot and via the ↻ button.
 let DEVICES = [];
@@ -131,6 +134,14 @@ function renderRail(cfg) {
   $("rail-body").addEventListener("click", (e) => {
     if (e.target.matches("[data-rm]")) e.target.closest(".frow").remove();
   });
+  // These controls are created by renderRail(), so attach their handlers only
+  // after the elements exist. The teaching-handle record button uses backend
+  // options, therefore path/task edits are synced while the user types.
+  $("save-root").oninput = scheduleRecordingOptionsSync;
+  $("task").oninput = scheduleRecordingOptionsSync;
+  $("save-root").onchange = syncRecordingOptions;
+  $("fmt").onchange = syncRecordingOptions;
+  $("task").onchange = syncRecordingOptions;
 }
 
 // Collect the current rail state into the StationForm payload the API expects.
@@ -202,13 +213,13 @@ setInterval(() => {
 
 // --- per-arm live telemetry --------------------------------------------------
 // One card per driven arm from status.arms (see ControlLoop.joint_snapshot): that leader's
-// own buttons/trigger, follower joints, action sent. Vectors are [arm_0..arm_{n-1}, gripper].
+// own buttons/trigger, follower joints, upstream action, and MIT controller input.
 let armSig = "";
 
 // Joint count from whichever vector has arrived; the YAM default until one does.
 function armVecLen(arms) {
   for (const a of Object.values(arms || {})) {
-    const v = a.follower || a.leader_raw || a.leader_cmd;
+    const v = a.follower || a.leader_raw || a.leader_cmd || a.controller_cmd;
     if (v && v.length) return v.length;
   }
   return 7;
@@ -237,6 +248,7 @@ function armCard(name, nJoints) {
       <span class="rl seam" title="leader angles after this side's joint_signs (rad)">cal</span>${cells("cal", "seam")}<span class="n g seam" data-cal="g">—</span>
       <span class="rl" title="follower measured position">pos</span>${cells("pos")}<span class="n g" data-pos="g">—</span>
       <span class="rl act" title="action commanded to this arm">act</span>${cells("act")}<span class="n g" data-act="g">—</span>
+      <span class="rl act" title="joint target input to the MIT controller">MIT</span>${cells("mit")}<span class="n g" data-mit="g">—</span>
     </div>
   </div>`;
 }
@@ -244,11 +256,11 @@ function armCard(name, nJoints) {
 // Fill one row from a [arm..., gripper] vector; a missing vector blanks the row ("act"
 // while sync is off, raw/cal for a leader with no raw encoders). `normGrip` picks the
 // gripper format: normalized 0..1 (pos/act) vs a trigger angle in rad (raw/cal).
-function setArmRow(card, row, vec, normGrip) {
+function setArmRow(card, row, vec, normGrip, hasGrip = true) {
   card.querySelectorAll(`[data-${row}]`).forEach((el) => {
     const key = el.dataset[row];
     const i = key === "g" ? (vec ? vec.length - 1 : 0) : Number(key);
-    const v = vec ? vec[i] : null;
+    const v = (key === "g" && !hasGrip) ? null : (vec ? vec[i] : null);
     if (v == null) {
       el.textContent = "—";
     } else {
@@ -285,6 +297,8 @@ function renderArms(s) {
     setArmRow(card, "cal", a.leader_cal, false);
     setArmRow(card, "pos", a.follower, true);
     setArmRow(card, "act", a.leader_cmd, true);
+    // Controller diagnostics intentionally contain arm joints only; GRIP stays blank.
+    setArmRow(card, "mit", a.controller_cmd, false, false);
     const btns = a.leader_buttons || [];
     card.querySelectorAll("[data-btn]").forEach((el) =>
       el.classList.toggle("on", !!btns[Number(el.dataset.btn)]));
@@ -353,9 +367,33 @@ function connectWS() {
 
     // recording state
     const rec = !!s.recording;
-    $("rec-label").textContent = rec ? "Stop Recording" : "Start Recording";
+    const savingEpisode = !!s.saving_episode;
+    $("rec-label").textContent = savingEpisode
+      ? (s.record_eepose ? "Computing EE Pose + Saving…" : "Saving Episode…")
+      : (rec ? "Stop Recording" : "Start Recording");
+    $("btn-rec").disabled = !s.live || autonomy || savingEpisode;
+    $("record-eepose").disabled = rec || savingEpisode || !s.live || autonomy;
+    if (!rec && typeof s.record_eepose === "boolean")
+      $("record-eepose").checked = s.record_eepose;
     $("rec-lamp").classList.toggle("on", rec);
-    $("rec-lamp-txt").textContent = rec ? "recording" : "idle";
+    $("rec-lamp-txt").textContent = savingEpisode
+      ? (s.record_eepose ? "EE pose + saving" : "saving")
+      : (rec ? "recording" : "idle");
+    const activeRecordPath = s.record_path || s.last_episode_path || "";
+    $("rec-lamp").title = activeRecordPath ? `episode: ${activeRecordPath}` : "";
+    if (!rec && !savingEpisode && s.last_episode_path &&
+        s.last_episode_path !== _lastSavedEpisodeShown) {
+      _lastSavedEpisodeShown = s.last_episode_path;
+      toast(`Episode saved: ${s.last_episode_path}`, s.last_record_warning ? "warn" : "ok");
+      if (s.last_record_warning) toast(s.last_record_warning, "warn");
+    }
+    if (s.record_task_required &&
+        s.record_task_request_id !== _lastRecordTaskRequest) {
+      _lastRecordTaskRequest = s.record_task_request_id;
+      alert("Set a Task name first — recording was not started.\n" +
+            "The task becomes the episode folder and the training prompt.");
+      $("task").focus();
+    }
     $("stage").classList.toggle("rec", rec);
 
     // teaching-handle indicators: [top, second] buttons + trigger bar, merged across
@@ -421,9 +459,13 @@ $("btn-teleop").onclick = async () => {
   const r = await post("/api/collect/start-teleop", gatherForm());
   if (r.detail) toast(`Start Teleop refused: ${r.detail}`, "err");
 };
-$("btn-rec").onclick = () => {
+$("btn-rec").onclick = async () => {
   const recording = $("rec-label").textContent.startsWith("Stop");
-  if (recording) { post("/api/collect/stop-recording"); return; }
+  if (recording) {
+    const result = await post("/api/collect/stop-recording");
+    if (result.warning) toast(result.warning, "warn");
+    return;
+  }
   const task = $("task").value.trim();
   if (!task) {
     // A nameless task poisons the dataset folder and the training prompt.
@@ -431,7 +473,36 @@ $("btn-rec").onclick = () => {
     $("task").focus();
     return;
   }
-  post("/api/collect/start-recording", { task_name: task });
+  const result = await post("/api/collect/start-recording", {
+    task_name: task,
+    include_eepose: $("record-eepose").checked,
+    save_root: $("save-root").value.trim() || "data/episodes",
+    data_format: $("fmt").value,
+  });
+  if (result.detail) toast(`Start Recording refused: ${result.detail}`, "err");
+  else toast(`Saving to ${result.episode}`, "ok");
+};
+$("record-eepose").onchange = async () => {
+  const result = await post("/api/collect/recording-options", {
+    include_eepose: $("record-eepose").checked,
+  });
+  if (result.detail) toast(`EE pose option refused: ${result.detail}`, "warn");
+};
+const syncRecordingOptions = async () => {
+  const result = await post("/api/collect/recording-options", {
+    include_eepose: $("record-eepose").checked,
+    save_root: $("save-root").value.trim() || "data/episodes",
+    data_format: $("fmt").value,
+    task_name: $("task").value.trim(),
+  });
+  if (result.detail) toast(`Recording settings refused: ${result.detail}`, "warn");
+};
+// The physical second button starts recording in the backend, so it cannot read an
+// unsent browser input. Push path/task edits shortly after typing instead of waiting
+// for blur/change (pressing a physical button does not blur the input).
+const scheduleRecordingOptionsSync = () => {
+  clearTimeout(_recordOptionsTimer);
+  _recordOptionsTimer = setTimeout(syncRecordingOptions, 120);
 };
 // Lightweight toast so maintenance actions give visible feedback (they run
 // server-side with no UI change otherwise -> users think the button is dead).
@@ -737,6 +808,11 @@ $("dp-backend").addEventListener("change", () => {
   const _OPENPI_CFG = { pi0: "pi0_yam_lora", pi05: "pi05_yam_lora" };
   $("dp-config").disabled = !(b in _OPENPI_CFG);
   $("dp-config").value = _OPENPI_CFG[b] || "";
+  // Pi RTC needs gradient access to the flow denoiser. ABC and MolmoAct2
+  // advertise that capability; autoregressive/openpi backends do not.
+  const rtcCapable = ["abc", "molmoact2"].includes(b);
+  $("dp-rtc").disabled = !rtcCapable;
+  if (!rtcCapable) $("dp-rtc").checked = false;
   // Rollouts land in data/rollouts/<policy>/<task>/<ep> (recorder adds the task level).
   $("dp-save").value = `data/rollouts/${b}`;
 });

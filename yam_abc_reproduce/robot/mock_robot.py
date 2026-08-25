@@ -8,6 +8,7 @@ episodes contain real motion to inspect.
 from __future__ import annotations
 
 import math
+import time
 
 import numpy as np
 
@@ -19,6 +20,8 @@ class MockRobot(RobotInterface):
         self._n = num_arm_joints
         self._pos = np.zeros(num_arm_joints + 1, dtype=np.float64)  # last = gripper
         self._stopped = False
+        self._controller_input = None
+        self._feedback_timestamp_ns = time.time_ns()
 
     def num_dofs(self) -> int:
         return self._n + 1
@@ -34,11 +37,25 @@ class MockRobot(RobotInterface):
             raise ValueError(f"expected {self._n + 1} dofs, got {pos.shape[0]}")
         self._pos = pos.copy()
         self._pos[-1] = float(np.clip(self._pos[-1], 0.0, 1.0))
+        self._controller_input = {
+            "joint_pos": self._pos[: self._n].copy(),
+            "timestamp_ns": np.int64(time.time_ns()),
+        }
 
     def get_observations(self) -> dict[str, np.ndarray]:
+        self._feedback_timestamp_ns = time.time_ns()
         return {
             "joint_pos": self._pos[: self._n].copy(),
             "gripper_pos": self._pos[self._n :].copy(),
+            "feedback_timestamp_ns": np.int64(self._feedback_timestamp_ns),
+        }
+
+    def get_controller_input(self):
+        if self._controller_input is None:
+            return None
+        return {
+            "joint_pos": self._controller_input["joint_pos"].copy(),
+            "timestamp_ns": np.int64(self._controller_input["timestamp_ns"]),
         }
 
     def stop(self) -> None:

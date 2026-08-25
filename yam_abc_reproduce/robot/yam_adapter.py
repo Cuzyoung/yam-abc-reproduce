@@ -36,6 +36,7 @@ def _build_yam(
     gripper_type: str,
     ee_mass: float | None,
     gripper_limits: list[float] | None = None,
+    gripper_force_limit: float = 50.0,
 ):
     """Construct an i2rt YAM robot, converting our string config to i2rt enums.
 
@@ -55,6 +56,7 @@ def _build_yam(
         gripper_limits_override=(
             None if gripper_limits is None else np.asarray(gripper_limits, dtype=float)
         ),
+        gripper_force_limit=gripper_force_limit,
     )
 
 
@@ -69,10 +71,18 @@ class YamRobot(RobotInterface):
         arm_type: str = "yam",
         ee_mass: float | None = None,
         gripper_limits: list[float] | None = None,
+        gripper_force_limit: float = 50.0,
         gripper_raw_open: float = 1.0,
         gripper_raw_closed: float = 0.0,
     ):
-        self._robot = _build_yam(channel, arm_type, gripper_type, ee_mass, gripper_limits)
+        self._robot = _build_yam(
+            channel,
+            arm_type,
+            gripper_type,
+            ee_mass,
+            gripper_limits,
+            gripper_force_limit,
+        )
         self._n = num_arm_joints
         self._g_open = gripper_raw_open
         self._g_closed = gripper_raw_closed
@@ -100,8 +110,31 @@ class YamRobot(RobotInterface):
         self._robot.command_joint_pos(np.concatenate([arm, [grip_raw]]))
 
     def get_observations(self) -> dict[str, np.ndarray]:
-        full = self.get_joint_pos()
-        return {"joint_pos": full[: self._n].copy(), "gripper_pos": full[self._n :].copy()}
+        snapshot = self._robot.get_joint_state_snapshot()
+        q = np.asarray(snapshot["pos"], dtype=np.float64).reshape(-1)
+        full = np.concatenate(
+            [q[: self._n], [_normalize(q[self._n], self._g_closed, self._g_open)]]
+        )
+        return {
+            "joint_pos": full[: self._n].copy(),
+            "gripper_pos": full[self._n :].copy(),
+            "feedback_timestamp_ns": np.int64(round(float(snapshot["timestamp"]) * 1e9)),
+        }
+
+    def get_controller_input(self) -> dict[str, np.ndarray | np.int64] | None:
+        """Latest joint target supplied to i2rt's MIT controller input.
+
+        Arm joints are already in the same robot joint frame/radians as
+        ``joint_pos``.  The gripper is omitted because the tracking analysis is
+        deliberately joint-only.
+        """
+        sample = self._robot.get_controller_input_snapshot()
+        if sample is None:
+            return None
+        return {
+            "joint_pos": np.asarray(sample["pos"], dtype=np.float64).reshape(-1)[: self._n].copy(),
+            "timestamp_ns": np.int64(sample["timestamp_ns"]),
+        }
 
     def stop(self) -> None:
         # Hold current pose (cease following). Used by E-STOP: the arm must stay
@@ -199,18 +232,66 @@ class YamTeleop(TeleopAgent):
     Leader and follower are the same YAM geometry, so the mapping is 1:1.
     """
 
-    def __init__(self, leader: YamLeaderArm, follower: YamRobot, bilateral_kp: float = 0.0):
+    _GRIPPER_PRESS_THRESHOLD = 0.35
+    _GRIPPER_RELEASE_THRESHOLD = 0.65
+
+    def __init__(
+        self,
+        leader: YamLeaderArm,
+        follower: YamRobot,
+        bilateral_kp: float = 0.0,
+        gripper_mode: str = "analog",
+        control_hz: float = 30.0,
+        gripper_close_duration_s: float = 0.0,
+    ):
+        if gripper_mode not in {"analog", "toggle"}:
+            raise ValueError("gripper_mode must be 'analog' or 'toggle'")
+        if control_hz <= 0:
+            raise ValueError("control_hz must be positive")
+        if gripper_close_duration_s < 0:
+            raise ValueError("gripper_close_duration_s must be non-negative")
         self._leader = leader
         self._follower = follower
         self._bilateral_kp = bilateral_kp
+        self._gripper_mode = gripper_mode
+        self._gripper_close_step = (
+            1.0
+            if gripper_close_duration_s == 0
+            else 1.0 / (control_hz * gripper_close_duration_s)
+        )
         self._n = follower.num_dofs() - 1
         # Leader state cached by read_inputs() so act() reads the bus only once/tick.
         self._cached: tuple[np.ndarray, float] | None = None
+        self._toggle_gripper_target: float | None = None
+        self._toggle_gripper_command: float | None = None
+        self._toggle_gripper_armed = False
+
+    def _gripper_command(self, trigger: float) -> float:
+        trigger = float(np.clip(trigger, 0.0, 1.0))
+        if self._gripper_mode == "analog":
+            return trigger
+        if self._toggle_gripper_target is None:
+            current = np.asarray(self._follower.get_joint_pos(), dtype=np.float64).reshape(-1)
+            self._toggle_gripper_target = 1.0 if current[-1] >= 0.5 else 0.0
+            self._toggle_gripper_command = float(np.clip(current[-1], 0.0, 1.0))
+        if trigger >= self._GRIPPER_RELEASE_THRESHOLD:
+            self._toggle_gripper_armed = True
+        elif trigger <= self._GRIPPER_PRESS_THRESHOLD and self._toggle_gripper_armed:
+            self._toggle_gripper_target = 1.0 - self._toggle_gripper_target
+            self._toggle_gripper_armed = False
+        if self._toggle_gripper_target < self._toggle_gripper_command:
+            self._toggle_gripper_command = max(
+                self._toggle_gripper_target,
+                self._toggle_gripper_command - self._gripper_close_step,
+            )
+        else:
+            self._toggle_gripper_command = self._toggle_gripper_target
+        return self._toggle_gripper_command
 
     def _read_leader(self) -> tuple[np.ndarray, float, list[bool]]:
-        arm, gripper, buttons = self._require_leader().get_state()
-        self._cached = (arm, gripper)
-        return arm, gripper, buttons
+        arm, trigger, buttons = self._require_leader().get_state()
+        self._cached = (arm, self._gripper_command(trigger))
+        return arm, trigger, buttons
 
     def _require_leader(self):
         if self._leader is None:
@@ -252,9 +333,16 @@ class YamTeleop(TeleopAgent):
         tracking, so it never snaps. Blocks ~steps*dt s (~1 s). Aborts early when
         ``abort`` (the loop's E-STOP event) is set, so a stop interrupts the ramp
         instead of it commanding the follower all the way to the leader."""
-        arm, gripper, _ = self._require_leader().get_state()
-        target = np.concatenate([arm, [float(np.clip(gripper, 0.0, 1.0))]])
+        arm, trigger, _ = self._require_leader().get_state()
         start = np.asarray(self._follower.get_joint_pos(), dtype=np.float64).reshape(-1)
+        if self._gripper_mode == "toggle":
+            self._toggle_gripper_target = 1.0 if start[-1] >= 0.5 else 0.0
+            self._toggle_gripper_command = float(np.clip(start[-1], 0.0, 1.0))
+            self._toggle_gripper_armed = trigger >= self._GRIPPER_RELEASE_THRESHOLD
+            gripper = self._toggle_gripper_target
+        else:
+            gripper = float(np.clip(trigger, 0.0, 1.0))
+        target = np.concatenate([arm, [gripper]])
         for i in range(1, steps + 1):
             if abort is not None and abort.is_set():
                 return

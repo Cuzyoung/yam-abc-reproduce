@@ -12,6 +12,10 @@ Observation dict (client -> server), msgpack-numpy encoded:
       "images": {<camera_role>: (H, W, 3) uint8 RGB, ...},   # e.g. top/left/right/wrist
       "state":  (S,) float32,   # per-arm [joint_0..joint_{n-1}, gripper] concatenated
       "prompt": str,            # natural-language instruction
+      # Optional Physical Intelligence RTC flow-inpainting condition:
+      "action_condition": (H, S) float32,
+      "action_condition_weights": (H,) float32,
+      "rtc_beta": float,
     }
 
 Response dict (server -> client):

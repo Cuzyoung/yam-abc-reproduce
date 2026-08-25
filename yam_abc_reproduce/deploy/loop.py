@@ -35,6 +35,7 @@ class DeployLoop:
         prompt: str,
         control_hz: float = 30.0,
         max_joint_speed: float = 1.5,
+        max_consecutive_clamped_steps: int = 30,
         on_frame: Callable[[str, CameraFrame], None] | None = None,
     ) -> None:
         self.units = units
@@ -55,12 +56,23 @@ class DeployLoop:
         # <=0 disables. Gripper dims are not clamped.
         self.max_joint_speed = float(max_joint_speed or 0.0)
         self.max_joint_step = self.max_joint_speed * self.dt
+        self.max_consecutive_clamped_steps = int(max_consecutive_clamped_steps)
+        if self.max_consecutive_clamped_steps < 0:
+            raise ValueError("max_consecutive_clamped_steps must be non-negative")
+        self._clamp_streak = 0
         self._last_clamp_warn = 0.0
+        # RTC's Acur must be the controller-ready trajectory.  Configure the
+        # websocket client with the exact same joint layout and speed envelope;
+        # the clamp below remains as a final tracking/safety assertion.
+        configure_safety = getattr(client, "configure_execution_safety", None)
+        if bool(getattr(client, "rtc", False)) and callable(configure_safety):
+            configure_safety(arm_dims=self._arm_dims, max_joint_step=self.max_joint_step)
         self._running = False
         self._estopped = False
         self._thread: threading.Thread | None = None
         self.actual_hz = 0.0
         self._last_action: dict[str, np.ndarray] = {}
+        self._last_controller_input: dict[str, dict] = {}
         self._last_obs: dict[str, dict] = {}  # cached per-arm reads, for joint_snapshot()
         self._recorder = None  # optional EpisodeRecorder to log the rollout
         self.last_error: str | None = None  # surfaces a rollout-thread crash to the GUI
@@ -112,6 +124,11 @@ class DeployLoop:
         for u, cmd in zip(self.units, cmds):
             u.robot.command_joint_pos(cmd)
             self._last_action[u.name] = cmd
+            getter = getattr(u.robot, "get_controller_input", None)
+            if callable(getter):
+                sample = getter()
+                if sample is not None:
+                    self._last_controller_input[u.name] = sample
 
     def _clamp_cmds(self, cmds: list[np.ndarray], per_arm_obs: list[dict]) -> list[np.ndarray]:
         """Clip each arm-joint command to +-max_joint_step from the current joint pose
@@ -128,12 +145,25 @@ class DeployLoop:
             cmd[:n] = clipped
             out.append(cmd)
         if hit:
+            self._clamp_streak += 1
             now = time.time()
             if now - self._last_clamp_warn > 1.0:
                 self._last_clamp_warn = now
                 print(f"[yam-abc] action clamped to +-{step} rad/step "
                       f"({self.max_joint_speed} rad/s) — the policy "
                       f"commanded a large jump (likely out of distribution)", flush=True)
+            if (
+                bool(getattr(self.client, "rtc", False))
+                and self.max_consecutive_clamped_steps > 0
+                and self._clamp_streak >= self.max_consecutive_clamped_steps
+            ):
+                raise RuntimeError(
+                    "RTC controller-ready trajectory still required downstream clipping for "
+                    f"{self._clamp_streak} consecutive steps; stopped commanding because "
+                    "executed actions no longer match Acur"
+                )
+        else:
+            self._clamp_streak = 0
         return out
 
     def joint_snapshot(self) -> dict:
@@ -152,6 +182,9 @@ class DeployLoop:
             out[u.name] = {
                 "follower": (None if jp is None else _vec(jp) + (_vec(gp) or [])),
                 "leader_cmd": _vec(self._last_action.get(u.name)),
+                "controller_cmd": _vec(
+                    (self._last_controller_input.get(u.name) or {}).get("joint_pos")
+                ),
                 "leader_buttons": None,
                 "leader_grip": None,
                 "leader_raw": None,
@@ -192,6 +225,7 @@ class DeployLoop:
                 {u.name: cmds[i] for i, u in enumerate(self.units)},
                 {u.name: per_arm_obs[i] for i, u in enumerate(self.units)},
                 frames,
+                controller_inputs=self._last_controller_input,
             )
 
     def _sleep_to_rate(self, t0: float) -> None:
@@ -262,6 +296,7 @@ class DeployLoop:
                 self._step()
                 self._sleep_to_rate(t0)
         finally:
+            self.client.reset()
             self._stop_cameras()
 
     def start(self, ramp_seconds: float = 1.0) -> None:
@@ -286,6 +321,10 @@ class DeployLoop:
                 self._sleep_to_rate(t0)
         except Exception as e:  # noqa: BLE001
             # Stop commanding (no estop/home) — the arm holds at its last pose. Record why.
+            try:
+                self.client.reset()
+            except Exception:  # noqa: BLE001 - preserve the original rollout error
+                pass
             self.last_error = (
                 f"{type(e).__name__}: {e} — arm HOLDING at last commanded pose "
                 f"(not homed). E-STOP to release, or Stop + re-Start once the server is back."
@@ -297,6 +336,7 @@ class DeployLoop:
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             self._thread = None
+        self.client.reset()
         # Nothing is being commanded any more; drop the cached action so the GUI's
         # arm monitor doesn't keep showing a live-looking one (ControlLoop does the same).
         self._last_action = {}
@@ -313,4 +353,8 @@ class DeployLoop:
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             self._thread = None
+        try:
+            self.client.reset()
+        except Exception:  # noqa: BLE001 - an E-STOP must remain successful offline
+            pass
         self._last_action = {}

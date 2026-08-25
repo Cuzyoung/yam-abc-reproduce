@@ -302,6 +302,37 @@ def test_the_arm_monitor_reads_from_the_rollout(session, monkeypatch):
     assert loop.joint_snapshot()["left"]["leader_cmd"] is None
 
 
+def test_rtc_stops_after_persistent_downstream_clamping():
+    """Once RTC owns the speed envelope, repeated final clamps mean Acur and the
+    executed trajectory have diverged; do not let that continue as a twitch."""
+    from yam_abc_reproduce.deploy.loop import DeployLoop
+    from yam_abc_reproduce.robot.mock_robot import MockRobot
+
+    class _RtcClient(_FakePolicyClient):
+        rtc = True
+
+        def configure_execution_safety(self, **kwargs):
+            self.safety = kwargs
+
+    robot = MockRobot(num_arm_joints=6)
+    client = _RtcClient()
+    loop = DeployLoop(
+        [ArmUnit("left", robot, None)],
+        cameras=[],
+        client=client,
+        prompt="test",
+        control_hz=10.0,
+        max_joint_speed=1.0,
+        max_consecutive_clamped_steps=2,
+    )
+    obs = [{"joint_pos": np.zeros(6, dtype=np.float32)}]
+    cmd = [np.ones(7, dtype=np.float32)]
+
+    loop._clamp_cmds(cmd, obs)
+    with pytest.raises(RuntimeError, match="executed actions no longer match Acur"):
+        loop._clamp_cmds(cmd, obs)
+
+
 def test_deploy_home_pose_round_trips_from_the_station_yaml(tmp_path):
     import yaml
 
@@ -315,4 +346,3 @@ def test_deploy_home_pose_round_trips_from_the_station_yaml(tmp_path):
     assert cfg.deploy_home_pose == pose
     # The Station rail doesn't expose it, so editing the rail must not drop it.
     assert apply_station_form(cfg, {"task_name": "pp"}).deploy_home_pose == pose
-

@@ -52,15 +52,35 @@ def move_to_start_position(
             return
         reset_joints = np.array(left_cfg["agent"]["start_joints"])
 
-    curr_joints = env.get_obs()["joint_positions"]
+    # Parking only needs robot state. Do not make safe shutdown depend on the
+    # camera server still being reachable.
+    curr_joints = env.get_robot_state()["joint_positions"]
     if reset_joints.shape != curr_joints.shape:
         print("Warning: Mismatch in joint shapes, skipping move_to_start_position.")
         return
 
     max_delta = (np.abs(curr_joints - reset_joints)).max()
-    steps = min(int(max_delta / 0.01), 100)
+    steps = max(2, min(int(np.ceil(max_delta / 0.01)) + 1, 100))
 
     print(f"Moving robot to start position: {reset_joints}")
     for jnt in np.linspace(curr_joints, reset_joints, steps):
-        env.step(jnt, reset=True)
+        env.step_command_only(jnt, reset=True)
         time.sleep(0.001)
+
+
+def move_to_zero_home(env, bimanual: bool = False, time_interval_s: float = 5.0):
+    """Move each YAM follower to its calibrated zero-joint home via i2rt."""
+    home = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+    robot = env.robot()
+    arms = [robot._robot_l, robot._robot_r] if bimanual else [robot]
+
+    print(f"Moving robot to zero home: {home}")
+    for arm in arms:
+        native_robot = getattr(arm, "robot", None)
+        move_joints = getattr(native_robot, "move_joints", None)
+        if not callable(move_joints):
+            raise RuntimeError(
+                f"{arm.__class__.__name__} does not expose i2rt move_joints; "
+                "cannot safely return to zero home."
+            )
+        move_joints(home, time_interval_s=time_interval_s)

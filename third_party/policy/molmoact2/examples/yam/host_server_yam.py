@@ -47,6 +47,8 @@ from huggingface_hub import snapshot_download
 from PIL import Image
 from transformers import AutoModelForImageTextToText, AutoProcessor
 
+from molmoact_rtc import MolmoActRTC
+
 # Patches the stdlib `json` module so np.ndarray round-trips through JSON.
 # Must be called before any json.dumps/loads we rely on.
 json_numpy.patch()
@@ -153,6 +155,9 @@ class Policy:
             .to(device)
             .eval()
         )
+        # RTC differentiates only with respect to the sampled action trajectory.
+        # Freezing parameters avoids building unnecessary parameter gradients.
+        self.model.requires_grad_(False)
         self.device = device
 
         # Upstream `_move_inputs_to_device` only moves tensors; it does not
@@ -174,11 +179,12 @@ class Policy:
             return out
 
         self.model._move_inputs_to_device = _move_and_cast
+        self._rtc = MolmoActRTC(self.model, NORM_TAG)
         # CUDA-graph capture in the action expert is not safe under concurrent
         # calls; coarse-grained serialization is fine at ~5 Hz robot poll.
         self._lock = threading.Lock()
 
-    @torch.inference_mode()
+    @torch.no_grad()
     def predict(
         self,
         top_cam: np.ndarray,
@@ -188,6 +194,9 @@ class Policy:
         state: np.ndarray,
         num_steps: int = DEFAULT_NUM_STEPS,
         enable_cuda_graph: bool = False,
+        action_condition: np.ndarray | None = None,
+        condition_weights: np.ndarray | None = None,
+        rtc_beta: float = 5.0,
     ) -> np.ndarray:
         # Camera order must match training: [top, left, right].
         images = [_to_pil(top_cam), _to_pil(left_cam), _to_pil(right_cam)]
@@ -197,7 +206,9 @@ class Policy:
                 f"state must be shape ({STATE_DIM},), got {state_f32.shape}"
             )
 
-        with self._lock:
+        with self._lock, self._rtc.condition(
+            action_condition, condition_weights, rtc_beta
+        ) as rtc_active:
             out = self.model.predict_action(
                 processor=self.processor,
                 images=images,
@@ -208,7 +219,8 @@ class Policy:
                 enable_depth_reasoning=False,
                 num_steps=num_steps,
                 normalize_language=True,
-                enable_cuda_graph=enable_cuda_graph,
+                # CUDA graphs cannot capture the RTC vector-Jacobian product.
+                enable_cuda_graph=enable_cuda_graph and not rtc_active,
             )
         raw = out.actions
         if torch.is_tensor(raw):
@@ -272,6 +284,8 @@ def build_app(policy: Policy) -> FastAPI:
         enable_cuda_graph = bool(
             payload.get("enable_cuda_graph", policy.default_cuda_graph)
         )
+        action_condition = payload.get("action_condition")
+        condition_weights = payload.get("action_condition_weights")
 
         t0 = time.perf_counter()
         try:
@@ -283,6 +297,9 @@ def build_app(policy: Policy) -> FastAPI:
                 state=state,
                 num_steps=num_steps,
                 enable_cuda_graph=enable_cuda_graph,
+                action_condition=action_condition,
+                condition_weights=condition_weights,
+                rtc_beta=float(payload.get("rtc_beta", 5.0)),
             )
         except Exception as e:  # noqa: BLE001
             log.exception("inference failed")

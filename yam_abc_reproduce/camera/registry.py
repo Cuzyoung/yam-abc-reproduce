@@ -26,6 +26,8 @@ def build_camera(cfg: CameraConfig) -> CameraDriver:
             cfg.fps,
             serial=cfg.serial,
             enable_depth=cfg.enable_depth,
+            exposure_us=cfg.exposure_us,
+            white_balance=cfg.white_balance,
         )
     if cfg.type == "mock":
         from .interface import CameraMode

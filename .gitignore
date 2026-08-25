@@ -27,3 +27,4 @@ venv/
 .DS_Store
 .idea/
 .vscode/
+molmoact_yam_eval_runs/

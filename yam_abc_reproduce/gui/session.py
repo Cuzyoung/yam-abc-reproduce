@@ -24,6 +24,7 @@ from pathlib import Path
 from ..camera.worker import CameraWorker
 from ..config import (
     ControllerConfig,
+    FORMAT_OPTIONS,
     StationConfig,
     controller_channel_for,
     gello_variant,
@@ -37,6 +38,15 @@ from ..robot.can_bus import check_can_up, reset_can_buses
 from ..runtime import build_arm_units, build_cameras_from_config
 from ..teleop.loop import ControlLoop
 from .camera_hub import CameraHub
+
+
+_UNSET_TASK_NAMES = {"", "unknown", "unknow"}
+
+
+def valid_task_name(name: str | None) -> str | None:
+    """Return a cleaned operator task, or ``None`` for unset placeholders."""
+    cleaned = (name or "").strip()
+    return None if cleaned.lower() in _UNSET_TASK_NAMES else cleaned
 
 
 class CollectSession:
@@ -68,6 +78,17 @@ class CollectSession:
         self.loop = self.recorder = None
         self.deploy_loop = None  # autonomous policy rollout (Deploy tab)
         self.deploy_recorder = None  # logs the rollout to a separate save path
+        # Used by both the GUI Record button and the physical second button.
+        self.record_eepose = True
+        self._record_save_thread: threading.Thread | None = None
+        self.record_path: str | None = None
+        self.last_episode_path: str | None = None
+        self.last_record_warning: str | None = None
+        # A hardware record button cannot carry a browser form payload.  When it is
+        # pressed without a real task name, publish a one-shot event through status()
+        # so the GUI can ask the operator instead of silently recording as "unknown".
+        self.record_task_required = False
+        self.record_task_request_id = 0
         self.workers: list = []
         self.cameras_connected = False
         self._cam_cfg: dict = {}
@@ -350,21 +371,67 @@ class CollectSession:
         }
 
     # --- recording --------------------------------------------------------
-    def start_recording(self, task_name: str) -> str:
+    def start_recording(
+        self,
+        task_name: str,
+        include_eepose: bool | None = None,
+        save_root: str | None = None,
+        data_format: str | None = None,
+    ) -> str:
         if self.recorder is None:
             raise RuntimeError("not live — Start Teleop before recording")
-        if not (task_name or "").strip():
+        task_name = valid_task_name(task_name)
+        if task_name is None:
             raise ValueError("set a Task name before recording")
+        self.cfg.task_name = task_name
+        self.record_task_required = False
+        if include_eepose is not None:
+            self.record_eepose = bool(include_eepose)
+        if save_root is not None:
+            save_root = save_root.strip()
+            if not save_root:
+                raise ValueError("save_root cannot be empty")
+            self.cfg.save_root = save_root
+        if data_format is not None:
+            if data_format not in FORMAT_OPTIONS:
+                raise ValueError(f"unsupported data format {data_format!r}")
+            self.cfg.data_format = data_format
         self._save_last_task(task_name)  # remember for the next GUI restart
-        return str(self.recorder.start(task_name))
+        path = str(
+            self.recorder.start(
+                task_name,
+                include_eepose=self.record_eepose,
+                save_root=self.cfg.save_root,
+                writer_name=self.cfg.data_format,
+            ).resolve()
+        )
+        self.record_path = path
+        self.last_record_warning = None
+        return path
+
+    def set_recording_task_name(self, task_name: str | None) -> None:
+        """Synchronize the browser Task field into the hardware-button path."""
+        self.cfg.task_name = (task_name or "").strip()
+        if valid_task_name(self.cfg.task_name) is not None:
+            self.record_task_required = False
 
     def stop_recording(self) -> dict:
         if self.recorder is None:
             raise RuntimeError("not recording — no active session")
         path = self.recorder.stop()
         if path is None:  # empty episode was discarded (e.g. phantom button tap)
+            self.record_path = None
             return {"path": None, "frames": 0}
-        return {"path": str(path), "frames": self.recorder.frame_count}
+        saved_path = str(path.resolve())
+        self.last_episode_path = saved_path
+        self.record_path = None
+        self.last_record_warning = self.recorder.last_stop_warning
+        return {
+            "path": saved_path,
+            "frames": self.recorder.frame_count,
+            "eepose": self.recorder.include_eepose,
+            "warning": self.last_record_warning,
+        }
 
     def toggle_record(self) -> None:
         """Second-button / GUI toggle. Uses the rail's Task name; refuses to start a
@@ -372,11 +439,42 @@ class CollectSession:
         if self.recorder is None:
             return
         if self.recorder.is_recording:
-            self.stop_recording()
-        elif (self.cfg.task_name or "").strip():
-            self.start_recording(self.cfg.task_name)
+            # This callback runs inside ControlLoop._step(). Video encoding and FK
+            # must not stall the live robot loop, so only the hardware-button path
+            # saves in a worker. The HTTP stop route remains synchronous and returns
+            # the final path/warning to the GUI.
+            if self._record_save_thread is None or not self._record_save_thread.is_alive():
+                self._record_save_thread = threading.Thread(
+                    target=self._stop_recording_from_button,
+                    name="episode-save",
+                    daemon=True,
+                )
+                self._record_save_thread.start()
+        elif self.recorder.is_saving:
+            print("[yam-abc] recording ignored — previous episode is still saving", flush=True)
+        elif (task_name := valid_task_name(self.cfg.task_name)) is not None:
+            self.start_recording(task_name)
         else:
+            self.record_task_required = True
+            self.record_task_request_id += 1
             print("[yam-abc] recording ignored — set a Task name in the Station rail first", flush=True)
+
+    def _stop_recording_from_button(self) -> None:
+        try:
+            result = self.stop_recording()
+            print(f"[yam-abc] episode saved: {result.get('path')}", flush=True)
+            if result.get("warning"):
+                print(f"[yam-abc] warning: {result['warning']}", flush=True)
+        except Exception:  # noqa: BLE001 — surface save failure without killing teleop
+            logging.exception("failed to save episode started/stopped by teaching-handle button")
+
+    def wait_for_episode_save(self, timeout: float | None = None) -> bool:
+        """Wait for a hardware-button save before shutdown/reset tears down the app."""
+        thread = self._record_save_thread
+        if thread is None or thread is threading.current_thread():
+            return True
+        thread.join(timeout=timeout)
+        return not thread.is_alive()
 
     # --- safety -----------------------------------------------------------
     # --- autonomous deployment -------------------------------------------
@@ -391,10 +489,12 @@ class CollectSession:
         save_root: str = "data/rollouts",
         home_pose: list | None = None,
         rtc: bool = False,
-        rtc_prefix_length: int = 4,   # P: frozen prefix rows
-        rtc_action_horizon: int = 15,  # H: rows streamed per chunk (= ABC execute_chunk_dim)
-        rtc_lead_steps: int = 4,       # L: re-query when L rows remain (= ABC rtc_inference_lead_steps)
+        rtc_min_horizon: int | None = None,
+        rtc_initial_delay_steps: int | None = None,
+        rtc_delay_buffer_size: int = 10,
+        rtc_beta: float = 5.0,
         max_joint_speed: float = 1.5,   # safety: max arm-joint speed (rad/s); <=0 off
+        max_consecutive_clamped_steps: int = 30,
     ) -> None:
         """Drive the followers from a policy server. Reuses the previewing cameras.
         Connects to a server at host:port (127.0.0.1 for same-machine). When ``record``
@@ -436,12 +536,14 @@ class CollectSession:
 
         client = WebsocketPolicyClient(host=host, port=int(port),
                                        open_loop_horizon=int(open_loop_horizon),
-                                       rtc=rtc, rtc_prefix_length=rtc_prefix_length,
-                                       rtc_action_horizon=rtc_action_horizon,
-                                       rtc_lead_steps=rtc_lead_steps)
+                                       rtc=rtc, rtc_min_horizon=rtc_min_horizon,
+                                       rtc_initial_delay_steps=rtc_initial_delay_steps,
+                                       rtc_delay_buffer_size=rtc_delay_buffer_size,
+                                       rtc_beta=rtc_beta)
         self.deploy_loop = DeployLoop(
             self.units, self.workers, client, prompt=prompt, control_hz=self.cfg.control_hz,
             max_joint_speed=max_joint_speed,
+            max_consecutive_clamped_steps=max_consecutive_clamped_steps,
         )
         # Catch a station/model arm-count mismatch before the arms move for a rollout
         # that can't run (start() re-checks; it's a read, not a command).
@@ -572,7 +674,8 @@ class CollectSession:
         only reaches ``self.cfg`` on Start Teleop, so counting cfg alone shows 0
         for episodes just recorded under a different (or post-restart) name."""
         task = task_name or getattr(self.recorder, "task_name", None) or self.cfg.task_name
-        task_dir = Path(self.cfg.save_root) / task_slug(task)
+        root = self.recorder.save_root if self.recorder is not None else Path(self.cfg.save_root)
+        task_dir = root / task_slug(task)
         if not task_dir.exists():
             return []
         return sorted(str(p) for p in task_dir.iterdir() if (p / WRITE_COMPLETE_FLAG).exists())
@@ -610,6 +713,14 @@ class CollectSession:
             # "teleop_running" now means sync is enabled (follower mirroring).
             "teleop_running": bool(loop and loop.sync_enabled),
             "recording": bool(rec and rec.is_recording),
+            "saving_episode": bool(rec and rec.is_saving),
+            "record_eepose": self.record_eepose,
+            "record_save_root": str(rec.save_root) if rec else self.cfg.save_root,
+            "record_path": self.record_path,
+            "last_episode_path": self.last_episode_path,
+            "last_record_warning": self.last_record_warning,
+            "record_task_required": self.record_task_required,
+            "record_task_request_id": self.record_task_request_id,
             "estopped": self._estopped or bool(loop and loop.estopped),
             "powered_off": self.powered_off,
             "current_task": (rec.task_name if rec else None),

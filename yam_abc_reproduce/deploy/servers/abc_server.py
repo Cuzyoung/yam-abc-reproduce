@@ -31,8 +31,10 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(__file__))
-import _wire 
+import _wire
 from imageproc import letterbox_224
+
+RTC_MODE = "pi_guided_v1"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("yam_abc_reproduce.deploy.abc")
@@ -107,17 +109,32 @@ def build_infer(policy, camera_keys):
             "images": {c: _to_chw_uint8(letterbox_224(images[c])) for c in camera_keys},
             "prompt": str(obs.get("prompt", "")),  # ignored by infer; task_vec is fixed
         }
-        # RTC: if the client sends an action prefix, condition the chunk on it
-        # (sample_actions_rtc) so real-time chunks connect smoothly.
+        # Physical Intelligence RTC: the robot client aligns the unexecuted part
+        # of the current chunk with the new chunk and sends the paper's soft mask.
+        # SimPolicy applies PiGDM gradient guidance at every flow step.  Keep the
+        # older hard-prefix path for compatibility with ABC's simulation tooling.
+        condition = obs.get("action_condition")
+        condition_weights = obs.get("action_condition_weights")
         ap = obs.get("action_prefix")
-        if ap is not None:
+        if condition is not None or condition_weights is not None:
+            if condition is None or condition_weights is None:
+                raise ValueError(
+                    "action_condition and action_condition_weights must be sent together"
+                )
+            actions = policy.infer(
+                abc_obs,
+                action_condition=np.asarray(condition, dtype=np.float32),
+                condition_weights=np.asarray(condition_weights, dtype=np.float32),
+                rtc_beta=float(obs.get("rtc_beta", 5.0)),
+            )
+        elif ap is not None:
             actions = policy.infer(
                 abc_obs, action_prefix=np.asarray(ap, dtype=np.float32),
                 prefix_length=int(obs.get("prefix_length", 4)),
             )
         else:
             actions = policy.infer(abc_obs)  # (chunk_length, action_dim), unnormalized
-        actions = np.array(actions, dtype=np.float32) 
+        actions = np.array(actions, dtype=np.float32)
         # Clip the per-arm gripper channels to [0,1] (their normalized range), as the
         # reference deployment does — unclipped grippers over-drive the real hardware.
         if actions.ndim == 2 and actions.shape[1] == 14:
@@ -134,16 +151,26 @@ def main() -> None:
     p.add_argument("--checkpoint", required=True, help="checkpoint path or s3:// uri")
     p.add_argument("--prompt", required=True, help="fixed task instruction (baked at load)")
     p.add_argument("--device", default="cuda")
+    p.add_argument(
+        "--diffusion-steps",
+        type=int,
+        default=None,
+        help="override ABC flow steps (model default: 10; Pi RTC paper uses 5)",
+    )
     args = p.parse_args()
 
     from abc_minimal.config import SimEvalConfig
+    from abc_minimal.dit import infer_dit_shape
     from abc_minimal.eval_policy import SimPolicy, local_checkpoint
 
     # Override model config here if trained checkpoint differs from the sim default (DiTConfig:
     # action_dim=14, chunk_length=30, camera_keys=("top","left","right")).
-    from abc_minimal.dit import infer_dit_shape
 
     config = SimEvalConfig(checkpoint=args.checkpoint, prompt=args.prompt)
+    if args.diffusion_steps is not None:
+        if args.diffusion_steps <= 0:
+            p.error("--diffusion-steps must be positive")
+        config.diffusion_steps = args.diffusion_steps
     ckpt_path = local_checkpoint(config.checkpoint)
     ckpt_path = _maybe_merge_lora(ckpt_path)  # fold LoRA adapters if present
     # Match the model shape to the checkpoint.
@@ -162,6 +189,9 @@ def main() -> None:
         "chunk_length": int(config.model.chunk_length),
         "camera_order": list(camera_keys),
         "prompt": args.prompt,
+        "rtc_mode": RTC_MODE,
+        "rtc_default_beta": 5.0,
+        "diffusion_steps": int(config.diffusion_steps),
     }
     _wire.serve(build_infer(policy, camera_keys), args.host, args.port, metadata)
 

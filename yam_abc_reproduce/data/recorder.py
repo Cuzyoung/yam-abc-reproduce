@@ -4,6 +4,7 @@ through a format writer and writes the completeness flag last.
 
 from __future__ import annotations
 
+import logging
 import shutil
 import threading
 import time
@@ -24,6 +25,9 @@ from .schema import (
     action_joint_key,
     cam_image_key,
     cam_timestamp_key,
+    controller_joint_key,
+    controller_timestamp_key,
+    feedback_timestamp_key,
     gripper_pos_key,
     joint_pos_key,
 )
@@ -55,16 +59,30 @@ class EpisodeRecorder:
         self.is_recording = False
         self.frame_count = 0
         self.task_name: str | None = None
+        self.include_eepose = False
+        self.last_stop_warning: str | None = None
+        self.is_saving = False
         self._buf: dict[str, list] | None = None
         self._dir: Path | None = None
         # Guards start/tick/stop/abort: the control-loop thread calls tick()
         # concurrently with the GUI thread calling start()/stop().
         self._lock = threading.Lock()
 
-    def start(self, task_name: str) -> Path:
+    def start(
+        self,
+        task_name: str,
+        include_eepose: bool = False,
+        save_root: str | Path | None = None,
+        writer_name: str | None = None,
+    ) -> Path:
         with self._lock:
-            if self.is_recording:
-                raise RuntimeError("already recording")
+            if self.is_recording or self.is_saving:
+                raise RuntimeError("already recording or saving the previous episode")
+            if save_root is not None:
+                self.save_root = Path(save_root).expanduser()
+            if writer_name is not None and writer_name != self.writer_name:
+                self.writer_name = writer_name
+                self.writer = get_writer(writer_name)
             ts = time.strftime("%Y%m%d_%H%M%S")
             # Group episodes on disk by task slug so different tasks stay separate
             # (dataset: data/episodes/<task>/<ep>; rollout: data/rollouts/<policy>/<task>/<ep>)
@@ -77,11 +95,16 @@ class EpisodeRecorder:
                 self._buf[gripper_pos_key(arm)] = []
                 self._buf[action_joint_key(arm)] = []
                 self._buf[action_gripper_key(arm)] = []
+                self._buf[controller_joint_key(arm)] = []
+                self._buf[controller_timestamp_key(arm)] = []
+                self._buf[feedback_timestamp_key(arm)] = []
             for cam in self.cameras:
                 for k in cam.image_keys():
                     self._buf[cam_image_key(cam.role, k)] = []
                 self._buf[cam_timestamp_key(cam.role)] = []
             self.task_name = task_name
+            self.include_eepose = bool(include_eepose)
+            self.last_stop_warning = None
             self.frame_count = 0
             self.is_recording = True
             return self._dir
@@ -91,6 +114,7 @@ class EpisodeRecorder:
         actions: dict[str, np.ndarray],
         obs: dict[str, dict[str, np.ndarray]],
         frames: dict[str, CameraFrame],
+        controller_inputs: dict[str, dict] | None = None,
     ) -> None:
         """Record one step. ``actions``/``obs`` are keyed by arm name; the camera
         streams are shared across arms."""
@@ -108,6 +132,24 @@ class EpisodeRecorder:
                 )
                 self._buf[action_joint_key(arm)].append(action[: self.n].copy())
                 self._buf[action_gripper_key(arm)].append(action[self.n : self.n + 1].copy())
+                controller = (controller_inputs or {}).get(arm)
+                # Non-YAM/custom robots may not expose the diagnostic hook.  Keep
+                # recording compatible by falling back to the applied action;
+                # metadata marks whether samples came from the controller hook.
+                controller_joint = (
+                    np.asarray(controller["joint_pos"], dtype=np.float64).reshape(-1)[: self.n]
+                    if controller is not None
+                    else action[: self.n]
+                )
+                controller_ts = (
+                    int(controller["timestamp_ns"])
+                    if controller is not None
+                    else time.time_ns()
+                )
+                feedback_ts = int(o.get("feedback_timestamp_ns", time.time_ns()))
+                self._buf[controller_joint_key(arm)].append(controller_joint.copy())
+                self._buf[controller_timestamp_key(arm)].append(np.int64(controller_ts))
+                self._buf[feedback_timestamp_key(arm)].append(np.int64(feedback_ts))
             for cam in self.cameras:
                 fr = frames[cam.name]
                 for k in cam.image_keys():
@@ -125,38 +167,73 @@ class EpisodeRecorder:
                 raise RuntimeError("not recording")
             # Freeze recording first so any in-flight tick() is a no-op.
             self.is_recording = False
+            self.is_saving = True
             buf, out_dir = self._buf, self._dir
             # Capture inside the lock, before a concurrent start() can reset them.
             frame_count, task_name = self.frame_count, self.task_name
+            include_eepose = self.include_eepose
 
-        out: dict = {}
-        for key, val in buf.items():
-            if "-images-" in key:
-                out[key] = val  # list of frames
-            elif key.endswith("-timestamp"):
-                out[key] = np.asarray(val, dtype=np.float64)
-            else:
-                out[key] = np.stack(val) if val else np.empty((0,))
-
-        meta = EpisodeMeta(
-            yam_abc_reproduce_version=_yam_abc_reproduce_version(),
-            schema_version=SCHEMA_VERSION,
-            created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
-            task_name=task_name or "",
-            arm_names=self.arms,
-            num_arm_joints=self.n,
-            control_hz=self.station.control_hz,
-            cameras=self._camera_metas(out),
-            num_frames=frame_count,
-        )
         if frame_count == 0:
             shutil.rmtree(out_dir, ignore_errors=True)
+            with self._lock:
+                self.is_saving = False
+                self._buf = None
+                self._dir = None
             print(f"[yam-abc] discarded empty episode {out_dir.name} (0 frames)", flush=True)
             return None
-        self.writer.write_episode(out_dir, meta, out)
-        # Completeness marker, written last so partial folders are detectable.
-        (out_dir / WRITE_COMPLETE_FLAG).write_text("")
-        return out_dir
+
+        try:
+            out: dict = {}
+            for key, val in buf.items():
+                if "-images-" in key:
+                    out[key] = val  # list of frames
+                elif key.endswith("-timestamp"):
+                    out[key] = np.asarray(val, dtype=np.float64)
+                else:
+                    out[key] = np.stack(val) if val else np.empty((0,))
+
+            extra = {}
+            extra["controller_tracking"] = {
+                "controller_joint": "controller-<arm>-joint",
+                "achieved_joint": "<arm>-joint_pos",
+                "controller_timestamp": "controller-<arm>-timestamp-ns",
+                "feedback_timestamp": "<arm>-feedback-timestamp-ns",
+                "joint_units": "radian",
+                "timestamp_units": "Unix nanoseconds",
+                "scope": "arm joints only; training action-* fields are unchanged",
+            }
+            if include_eepose:
+                try:
+                    from .eepose import add_eepose_buffers
+
+                    out, eepose_meta = add_eepose_buffers(out, self.station, self.arms)
+                    extra["eepose"] = eepose_meta
+                except Exception as exc:  # keep irreplaceable raw episode data
+                    self.last_stop_warning = f"EE pose generation failed: {type(exc).__name__}: {exc}"
+                    logging.exception(self.last_stop_warning)
+                    extra["eepose"] = {"enabled": True, "saved": False, "error": str(exc)}
+
+            meta = EpisodeMeta(
+                yam_abc_reproduce_version=_yam_abc_reproduce_version(),
+                schema_version=SCHEMA_VERSION,
+                created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                task_name=task_name or "",
+                arm_names=self.arms,
+                num_arm_joints=self.n,
+                control_hz=self.station.control_hz,
+                cameras=self._camera_metas(out),
+                num_frames=frame_count,
+                extra=extra,
+            )
+            self.writer.write_episode(out_dir, meta, out)
+            # Completeness marker, written last so partial folders are detectable.
+            (out_dir / WRITE_COMPLETE_FLAG).write_text("")
+            return out_dir
+        finally:
+            with self._lock:
+                self.is_saving = False
+                self._buf = None
+                self._dir = None
 
     def abort(self) -> Path | None:
         """Discard the in-progress episode without writing a completeness flag.

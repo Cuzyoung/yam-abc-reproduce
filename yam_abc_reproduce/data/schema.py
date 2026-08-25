@@ -5,10 +5,18 @@ Per-step state/action keys (single arm, default name "left"):
     <arm>-gripper_pos      follower gripper, normalized [0, 1]  (1,)
     action-<arm>-joint     commanded arm joint angles           (num_arm_joints,)
     action-<arm>-gripper   commanded gripper, normalized [0, 1] (1,)
+    controller-<arm>-joint MIT controller input q_cmd [rad]     (num_arm_joints,)
+    controller-<arm>-timestamp-ns  q_cmd update time [Unix ns]  scalar
+    <arm>-feedback-timestamp-ns    achieved sample time [Unix ns] scalar
 
 Per-camera keys (role in {top, left, right, wrist}, img_key in {rgb, left, right}):
     <role>-images-<img_key>   video stream
     <role>-timestamp          per-frame capture timestamps (ms)
+
+Optional EE pose keys use ``<arm>-`` for observed state and ``action-<arm>-``
+for commanded targets: ``ee_pos``, ``ee_rotm``, ``ee_quat``,
+``ee_euler_xyz``, and ``ee_transform``. Exact dimensions/conventions are stored
+under ``metadata.json -> extra.eepose.fields`` in every such episode.
 """
 
 from __future__ import annotations
@@ -37,6 +45,18 @@ def action_joint_key(arm: str = "left") -> str:
 
 def action_gripper_key(arm: str = "left") -> str:
     return f"action-{arm}-gripper"
+
+
+def controller_joint_key(arm: str = "left") -> str:
+    return f"controller-{arm}-joint"
+
+
+def controller_timestamp_key(arm: str = "left") -> str:
+    return f"controller-{arm}-timestamp-ns"
+
+
+def feedback_timestamp_key(arm: str = "left") -> str:
+    return f"{arm}-feedback-timestamp-ns"
 
 
 def cam_image_key(role: str, img_key: str) -> str:

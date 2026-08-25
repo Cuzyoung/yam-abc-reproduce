@@ -37,7 +37,14 @@ from ..data import video
 from ..robot.can_bus import list_can_interfaces
 from . import convert_progress, gpus
 from .jobs import JobManager
-from .schemas import CreateJob, DeployStart, StartRecording, StationForm, ZeroGello
+from .schemas import (
+    CreateJob,
+    DeployStart,
+    RecordingOptions,
+    StartRecording,
+    StationForm,
+    ZeroGello,
+)
 from .session import CollectSession
 
 _STATIC_DIR = Path(__file__).parent / "static"
@@ -211,12 +218,45 @@ def create_app(
     @app.post("/api/collect/start-recording")
     def start_recording(body: StartRecording):
         try:
-            path = session.start_recording(body.task_name)
+            path = session.start_recording(
+                body.task_name,
+                include_eepose=body.include_eepose,
+                save_root=body.save_root,
+                data_format=body.data_format,
+            )
         except RuntimeError as e:  # recorder not built yet (before go-live)
             raise HTTPException(status_code=409, detail=str(e))
         except ValueError as e:  # empty task name
             raise HTTPException(status_code=400, detail=str(e))
+        except OSError as e:  # invalid/unwritable destination
+            raise HTTPException(status_code=400, detail=f"cannot create episode directory: {e}")
         return {"episode": path}
+
+    @app.post("/api/collect/recording-options")
+    def recording_options(body: RecordingOptions):
+        if session.recorder is not None and session.recorder.is_recording:
+            raise HTTPException(status_code=409, detail="recording options are locked during an episode")
+        if body.include_eepose is not None:
+            session.record_eepose = body.include_eepose
+        if body.save_root is not None:
+            save_root = body.save_root.strip()
+            if not save_root:
+                raise HTTPException(status_code=400, detail="save_root cannot be empty")
+            session.cfg.save_root = save_root
+            if session.recorder is not None:
+                session.recorder.save_root = Path(save_root).expanduser()
+        if body.data_format is not None:
+            if body.data_format not in FORMAT_OPTIONS:
+                raise HTTPException(status_code=400, detail=f"unsupported data format {body.data_format!r}")
+            session.cfg.data_format = body.data_format
+        if body.task_name is not None:
+            session.set_recording_task_name(body.task_name)
+        return {
+            "include_eepose": session.record_eepose,
+            "save_root": session.cfg.save_root,
+            "data_format": session.cfg.data_format,
+            "task_name": session.cfg.task_name,
+        }
 
     @app.post("/api/collect/stop-recording")
     def stop_recording():
@@ -224,6 +264,8 @@ def create_app(
             return session.stop_recording()
         except RuntimeError as e:  # not live / not recording
             raise HTTPException(status_code=409, detail=str(e))
+        except OSError as e:  # unwritable/full save destination
+            raise HTTPException(status_code=500, detail=f"episode save failed: {e}")
 
     @app.get("/api/collect/episodes")
     def episodes():
@@ -849,6 +891,10 @@ def create_app(
         import logging as _logging
         _logging.getLogger("yam_abc_reproduce").info("shutdown: releasing robot + cameras")
         print("[yam-abc] shutdown: stopping loops and releasing cameras...", flush=True)
+        # A teaching-handle stop saves in the background so it cannot stall teleop.
+        # Shutdown is the one place we deliberately wait without a timeout: a
+        # completed episode must reach write_complete.flag before the process exits.
+        session.wait_for_episode_save()
         for step in (session.estop, session._disconnect_cameras):
             try:
                 step()
@@ -882,10 +928,12 @@ def create_app(
                 host=body.host, port=body.port, prompt=body.prompt,
                 cfg=base_cfg(), open_loop_horizon=body.open_loop_horizon,
                 record=body.record, save_root=body.save_root, home_pose=body.home_pose,
-                rtc=body.rtc, rtc_prefix_length=body.rtc_prefix_length,
-                rtc_action_horizon=body.rtc_action_horizon,
-                rtc_lead_steps=body.rtc_lead_steps,
+                rtc=body.rtc, rtc_min_horizon=body.rtc_min_horizon,
+                rtc_initial_delay_steps=body.rtc_initial_delay_steps,
+                rtc_delay_buffer_size=body.rtc_delay_buffer_size,
+                rtc_beta=body.rtc_beta,
                 max_joint_speed=body.max_joint_speed,
+                max_consecutive_clamped_steps=body.max_consecutive_clamped_steps,
             )
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=400, detail=f"{type(e).__name__}: {e}")

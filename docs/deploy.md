@@ -66,7 +66,7 @@ GPU box: start the server there, set the host to its IP → Load & Run.
 | **Stop** | Stop the rollout. |
 | **E-STOP** | (Server header, top-right) Immediate stop of the running rollout. |
 | **record rollout** | Log the rollout as episodes (reviewable in the Review tab). |
-| **RTC (abc)** | Real-time chunking mode (abc backend). |
+| **Pi RTC (flow)** | Physical Intelligence inference-time real-time chunking. The client keeps executing while ABC or MolmoAct2 generates a soft-mask-guided continuation. The speed-safe controller trajectory is fed back into the next RTC condition rather than clipped invisibly afterwards. |
 | **rollout save path** | Where recorded rollouts are written. |
 | **home pose (optional)** | 14 comma-separated joints; ramp to this pose before the policy takes over (keeps the first observation in-distribution). Pre-filled from `deploy_home_pose` in the station YAML — clear the field to skip homing. |
 | **clamp rad/s** | Safety cap on arm-joint **speed** in rad/s (truncate + warn), so it is control-rate invariant. `0` disables. Default `1.5`. Typing the old per-step value `0.05` here asks for 0.05 rad/s — 30× slower than intended, and the arm will barely move. |
@@ -99,9 +99,10 @@ obs = {
   "images": {<camera_role>: (H, W, 3) uint8 RGB, ...},   # roles: top / left / right / wrist
   "state":  (S,) float32,   # per-arm [joints..., gripper], concatenated in `units` order
   "prompt": str,
-  # --rtc / the GUI's "RTC (abc)" checkbox add two more keys:
-  "action_prefix": (P, S) float32,   # rows the server must freeze as this chunk's prefix
-  "prefix_length": int,              # P
+  # --rtc / the GUI's "Pi RTC (flow)" checkbox add these keys:
+  "action_condition": (H, S) float32,          # aligned old-chunk remainder, right-padded
+  "action_condition_weights": (H,) float32,    # Eq. 5: frozen prefix + soft decay
+  "rtc_beta": float,                           # PiGDM guidance clip (default 5)
 }
 # server -> client
 {"actions": (H, S) float32}   # H-step chunk, same per-arm layout as `state`
@@ -148,12 +149,19 @@ XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 \
 # If your config uses different image keys, change the --image-key-map right-hand sides.
 ```
 
-**MolmoAct2:**
+**MolmoAct2 (supports `--rtc` on the robot client):**
 ```bash
 cd third_party/policy/molmoact2                  # sources; served from --group molmoact2-train
 PYTHONPATH=$PWD/../openpi/packages/openpi-client/src \
-    ../../../.venv/bin/python ../../../yam_abc_reproduce/deploy/servers/molmoact_server.py --port 8202
+    ../../../.venv/bin/python ../../../yam_abc_reproduce/deploy/servers/molmoact_server.py \
+    --port 8202 --num-steps 5
 ```
+
+Five flow steps are the server default because the measured local RTC path took about 11–12 controller
+ticks at 30 Hz. The server therefore advertises an initial conservative delay of 12 steps;
+an explicit client `--rtc-initial-delay-steps` still overrides it. Ten-step inference may
+exceed the feasible RTC window for the model's 30-step horizon and is rejected fail-closed
+when the measured delay violates `d <= s <= H-d`.
 
 **ABC:**
 ```bash
@@ -162,6 +170,10 @@ PYTHONPATH=$PWD:$PWD/../openpi/packages/openpi-client/src \
     ../../../.venv/bin/python ../../../yam_abc_reproduce/deploy/servers/abc_server.py \
     --checkpoint /path/to/ckpt.pt --prompt "put the bottle in the bin" --port 8300
 ```
+
+The ABC model default remains 10 flow steps. For the RTC paper's lower-latency setting,
+add `--diffusion-steps 5`; benchmark task quality and end-to-end latency before choosing it
+for hardware.
 
 ## 2. Robot host — run the rollout
 
@@ -209,8 +221,12 @@ Useful flags:
 - `--open-loop-horizon N` — rows executed per predicted chunk before re-querying
   (default 15, matches ABC's `execute_chunk_dim`). Smaller = more reactive + more server
   load; larger = smoother + more lag.
-- `--rtc` — real-time chunking (async, prefix-conditioned), with `--rtc-prefix-length`,
-  `--rtc-action-horizon`, `--rtc-lead-steps`.
+- `--rtc` — Physical Intelligence inference-time RTC for the ABC flow server. It starts
+  inference after `s_min` rows, executes the old chunk concurrently, swaps as soon as the
+  result arrives, and skips the new rows whose timestamps already passed. Optional tuning:
+  `--rtc-min-horizon` (default model horizon/2), `--rtc-initial-delay-steps` (server's
+  benchmark metadata; generic fallback 4),
+  `--rtc-delay-buffer-size` (10), and `--rtc-beta` (5).
 - `--ramp-seconds` — ease-in to the first action (default 1.0), so the arm never snaps.
 - `--home-pose` — comma/space-separated joint vector to ramp to before the policy takes over
   (`[joints…, gripper]` per arm, in `robots` order — 14 values for a bimanual YAM). Defaults to
@@ -218,8 +234,11 @@ Useful flags:
   GUI's **home pose**, except that the CLI falls back to the station default while the GUI only
   pre-fills the field — so an empty GUI field really means "don't home".
 - `--max-joint-speed R` — safety clamp on arm-joint speed in rad/s (default 1.5; truncates
-  each step and warns, `<=0` disables). This is the CLI twin of the GUI's **clamp rad/s**. If
-  the arm crawls or the log spams `action clamped to ±… rad/step`, this is why.
+  each step and warns, `<=0` disables). With RTC, this limit first projects the remaining
+  `Acur` chunk from the latest measured state, so the next inpainting condition matches what
+  the controller is scheduled to consume; the downstream clamp remains a final assertion.
+  If it still fires for 30 consecutive steps, commanding stops instead of continuing an
+  inconsistent/twitching rollout (`--max-consecutive-clamped-steps` changes that threshold).
 - `--resize HxW` — shrink images before sending.
 - `--mock` — dry-run against a mock robot + cameras.
 

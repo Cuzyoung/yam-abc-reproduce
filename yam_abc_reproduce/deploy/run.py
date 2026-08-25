@@ -41,10 +41,21 @@ def deploy(argv: list[str] | None = None) -> None:
         help="rows to execute per predicted chunk before re-querying (= ABC execute_chunk_dim)",
     )
     p.add_argument("--rtc", action="store_true",
-                   help="real-time chunking: async, prefix-conditioned (ABC/LBM style)")
-    p.add_argument("--rtc-prefix-length", type=int, default=4, help="RTC: frozen prefix rows (P)")
-    p.add_argument("--rtc-action-horizon", type=int, default=15, help="RTC: rows streamed per chunk (H)")
-    p.add_argument("--rtc-lead-steps", type=int, default=4, help="RTC: re-query when L rows remain")
+                   help="Physical Intelligence RTC: async flow inpainting (ABC or MolmoAct2)")
+    p.add_argument(
+        "--rtc-min-horizon", type=int, default=None,
+        help="RTC minimum executed rows before re-inference (default: model chunk_length/2)",
+    )
+    p.add_argument(
+        "--rtc-initial-delay-steps", type=int, default=None,
+        help="RTC conservative initial delay d (default: server benchmark metadata, else 4)",
+    )
+    p.add_argument(
+        "--rtc-delay-buffer-size", type=int, default=10,
+        help="RTC rolling delay history length; the maximum is used for forecasting",
+    )
+    p.add_argument("--rtc-beta", type=float, default=5.0,
+                   help="RTC PiGDM guidance clipping value (paper default: 5)")
     p.add_argument("--ramp-seconds", type=float, default=1.0, help="ease-in to first action")
     p.add_argument(
         "--home-pose",
@@ -56,6 +67,12 @@ def deploy(argv: list[str] | None = None) -> None:
     p.add_argument("--max-joint-speed", type=float, default=1.5,
                    help="max arm-joint speed in rad/s (safety clamp; <=0 disables)"
                         "(truncate + warn); 0 disables")
+    p.add_argument(
+        "--max-consecutive-clamped-steps",
+        type=int,
+        default=30,
+        help="with RTC, stop after this many downstream clamp hits in a row; 0 disables",
+    )
     p.add_argument(
         "--resize",
         default=None,
@@ -98,14 +115,16 @@ def deploy(argv: list[str] | None = None) -> None:
         resize=resize,
         api_key=args.api_key,
         rtc=args.rtc,
-        rtc_prefix_length=args.rtc_prefix_length,
-        rtc_action_horizon=args.rtc_action_horizon,
-        rtc_lead_steps=args.rtc_lead_steps,
+        rtc_min_horizon=args.rtc_min_horizon,
+        rtc_initial_delay_steps=args.rtc_initial_delay_steps,
+        rtc_delay_buffer_size=args.rtc_delay_buffer_size,
+        rtc_beta=args.rtc_beta,
     )
     print(f"connected to policy server {args.host}:{args.port}; metadata={client.metadata}")
 
     loop = DeployLoop(units, cameras, client, prompt=args.prompt, control_hz=cfg.control_hz,
-                      max_joint_speed=args.max_joint_speed)
+                      max_joint_speed=args.max_joint_speed,
+                      max_consecutive_clamped_steps=args.max_consecutive_clamped_steps)
     try:
         loop.run_for(
             seconds=args.seconds, ramp_seconds=args.ramp_seconds, home_pose=home_pose

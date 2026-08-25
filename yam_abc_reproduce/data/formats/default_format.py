@@ -8,6 +8,9 @@ Layout of one episode folder::
       <arm>-gripper_pos.npy      (N, 1)
       action-<arm>-joint.npy     (N, num_arm_joints)
       action-<arm>-gripper.npy   (N, 1)
+      controller-<arm>-joint.npy (N, num_arm_joints), MIT input q_cmd
+      controller-<arm>-timestamp-ns.npy (N,), q_cmd update time
+      <arm>-feedback-timestamp-ns.npy (N,), achieved sample time
       <role>-images-<key>.mp4    one per camera image stream (stereo -> two mp4s)
       <role>-timestamp.npy       (N,) capture timestamps in ms
       write_complete.flag        written last, by the recorder

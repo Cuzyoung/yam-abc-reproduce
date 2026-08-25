@@ -21,6 +21,8 @@ class RealSense:
         fps: int = 30,
         serial: str | None = None,
         enable_depth: bool = False,
+        exposure_us: int | None = None,
+        white_balance: int | None = None,
     ):
         import pyrealsense2 as rs
 
@@ -41,6 +43,22 @@ class RealSense:
             if enable_depth
             else None
         )
+        if exposure_us is not None or white_balance is not None:
+            # D405 quirk: in RGB-only mode the stereo sensor's auto-exposure
+            # engages but sticks at a long exposure (~33ms), blowing out the
+            # image to white, and auto white balance similarly stalls at the
+            # factory 4600K leaving a colour cast. Fix: disable both and pin
+            # fixed values.
+            try:
+                sensor = profile.get_device().query_sensors()[0]
+                if exposure_us is not None:
+                    sensor.set_option(rs.option.enable_auto_exposure, 0)
+                    sensor.set_option(rs.option.exposure, exposure_us)
+                if white_balance is not None:
+                    sensor.set_option(rs.option.enable_auto_white_balance, 0)
+                    sensor.set_option(rs.option.white_balance, white_balance)
+            except Exception:
+                pass
 
     def image_keys(self) -> list[str]:
         return ["rgb"]

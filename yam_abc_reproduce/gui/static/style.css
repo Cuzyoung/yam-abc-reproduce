@@ -163,6 +163,9 @@ button{font-family:inherit}
 .btn.primary{background:var(--clay-soft);border-color:#cfe2f5;color:var(--clay-ink)}
 .btn.primary:hover{background:#d8e9fb}
 .btn.rec{background:var(--coral-soft);border-color:#f6cfcb;color:var(--coral-ink)}
+.mit-log-on{display:inline-flex;align-items:center;gap:.38rem;padding:.28rem .58rem;border-radius:99px;
+  border:1px solid #e8c98e;background:var(--amber-soft);color:var(--amber-ink);font-size:.72rem;font-weight:600}
+.mit-log-on i{width:7px;height:7px;border-radius:50%;background:var(--amber);box-shadow:0 0 0 3px rgba(178,106,0,.12)}
 .btn.ghost{background:var(--clay-soft);box-shadow:none;border-color:transparent;color:var(--clay-ink)}
 .btn.end-session{color:var(--red-ink);border-color:#f3c9c9;background:var(--red-soft)}
 .btn.end-session:hover{background:var(--red);color:#fff;border-color:var(--red)}

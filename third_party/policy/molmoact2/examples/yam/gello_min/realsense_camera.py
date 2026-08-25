@@ -2,13 +2,13 @@ import os
 import threading
 import time
 from typing import List, Optional, Tuple
-import logging
 
 import numpy as np
 
 from gello_min.camera import CameraDriver
 
-logger = logging.getLogger(__name__)
+_OUTPUT_WIDTH = 640
+_OUTPUT_HEIGHT = 360
 
 
 def get_device_ids() -> List[str]:
@@ -110,13 +110,14 @@ class RealSenseCamera(CameraDriver):
 
             self._pipeline = rs.pipeline()
             self._config = rs.config()
-
             if self._device_id is not None:
                 self._config.enable_device(self._device_id)
-
-            self._config.enable_stream(rs.stream.depth, 640, 360, rs.format.z16, 30)
-            self._config.enable_stream(rs.stream.color, 640, 360, rs.format.bgr8, 30)
-
+            self._config.enable_stream(
+                rs.stream.depth, _OUTPUT_WIDTH, _OUTPUT_HEIGHT, rs.format.z16, 30
+            )
+            self._config.enable_stream(
+                rs.stream.color, _OUTPUT_WIDTH, _OUTPUT_HEIGHT, rs.format.bgr8, 30
+            )
             self._pipeline.start(self._config)
 
             for _ in range(self._warmup_frames):

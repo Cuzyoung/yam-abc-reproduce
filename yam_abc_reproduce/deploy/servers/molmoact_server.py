@@ -28,7 +28,6 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import torch
 
 sys.path.insert(0, os.path.dirname(__file__))
 import _wire  # noqa: E402  (sibling module, no yam_abc_reproduce dependency)
@@ -38,6 +37,7 @@ log = logging.getLogger("yam_abc_reproduce.deploy.molmoact")
 
 # Camera order MUST match training; molmoact YAM expects [top, left, right].
 CAMERA_ORDER = ("top", "left", "right")
+RTC_MODE = "pi_guided_v1"
 
 
 def _load_host_server_module(molmoact_repo: Path):
@@ -52,6 +52,8 @@ def _load_host_server_module(molmoact_repo: Path):
     spec = importlib.util.spec_from_file_location("host_server_yam", path)
     mod = importlib.util.module_from_spec(spec)
     assert spec and spec.loader
+    # host_server_yam imports its sibling molmoact_rtc module.
+    sys.path.insert(0, str(path.parent))
     spec.loader.exec_module(mod)
     return mod
 
@@ -69,6 +71,9 @@ def build_infer(policy, num_steps: int):
             instruction=str(obs.get("prompt", "")),
             state=np.asarray(obs["state"], dtype=np.float32),
             num_steps=num_steps,
+            action_condition=obs.get("action_condition"),
+            condition_weights=obs.get("action_condition_weights"),
+            rtc_beta=float(obs.get("rtc_beta", 5.0)),
         )
         return {"actions": np.asarray(actions, dtype=np.float32)}
 
@@ -76,12 +81,19 @@ def build_infer(policy, num_steps: int):
 
 
 def main() -> None:
+    import torch
+
     p = argparse.ArgumentParser(description="MolmoAct2-YAM YAM-ABC-Reproduce websocket server")
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=8202)
     p.add_argument("--device", default="cuda:0")
     p.add_argument("--dtype", default="bfloat16", choices=["bfloat16", "float16", "float32"])
-    p.add_argument("--num-steps", type=int, default=10)
+    p.add_argument(
+        "--num-steps",
+        type=int,
+        default=5,
+        help="flow steps (default 5: the measured RTC-feasible setting; use 10 for a slower baseline)",
+    )
     p.add_argument(
         "--checkpoint",
         default=None,
@@ -131,11 +143,31 @@ def main() -> None:
     policy = host_mod.Policy(repo_id=checkpoint, device=args.device, dtype=dtype)
     host_mod.warmup(policy)
 
+    stats = policy.model._get_robot_stats()
+    active_tag = stats.validate_tag(host_mod.NORM_TAG)
+    chunk_length = int(
+        stats.get_action_horizon(active_tag)
+        or policy.model.model._resolve_action_horizon()
+    )
+    action_dim = int(
+        stats.get_action_dim(active_tag) or policy.model.model.config.max_action_dim
+    )
+
     metadata = {
         "backend": "molmoact2",
         "repo_id": checkpoint,
         "state_dim": host_mod.STATE_DIM,
         "camera_order": list(CAMERA_ORDER),
+        "action_dim": action_dim,
+        "chunk_length": chunk_length,
+        "rtc_mode": RTC_MODE,
+        "rtc_default_beta": 5.0,
+        # This station's measured 5-step guided inference is about 0.35-0.38 s,
+        # i.e. 11-12 ticks at 30 Hz.  RTC must start with that conservative d;
+        # d=4 made the first overlap almost unconstrained at the real boundary.
+        # Clients can still override it explicitly for a different link/GPU/rate.
+        "rtc_initial_delay_steps": 12,
+        "diffusion_steps": int(args.num_steps),
     }
     _wire.serve(build_infer(policy, args.num_steps), args.host, args.port, metadata)
 

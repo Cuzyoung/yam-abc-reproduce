@@ -46,13 +46,16 @@ def serve(
     meta = metadata or {}
 
     def handler(conn) -> None:
-        log.info("client connected: %s", conn.remote_address)
+        # Cache the peer while the socket is live. Some websockets versions make
+        # remote_address call getpeername(), which raises after an unclean close.
+        peer = conn.remote_address
+        log.info("client connected: %s", peer)
         conn.send(packer.pack(meta))
         while True:
             try:
                 raw = conn.recv()
             except Exception:  # noqa: BLE001 -- ConnectionClosed and friends
-                log.info("client disconnected: %s", conn.remote_address)
+                log.info("client disconnected: %s", peer)
                 return
             try:
                 obs = msgpack_numpy.unpackb(raw)

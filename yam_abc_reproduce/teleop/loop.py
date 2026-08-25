@@ -76,6 +76,7 @@ class ControlLoop:
         # tick so the GUI/debug can read all arms without touching the CAN buses.
         self._last_obs: dict = {}
         self._last_action: dict = {}
+        self._last_controller_input: dict = {}
         self._last_inputs: dict[str, tuple[list[bool], float]] = {}
         # Per-unit (raw, cal) leader joint angles in rad, for the live readout. Only a passive
         # GELLO has raw encoders to report; None for other leaders.
@@ -165,10 +166,18 @@ class ControlLoop:
             return
         with self._io_lock:
             actions = {u.name: u.agent.act(obs[u.name]) for u in self.units}
+            controller_inputs = {
+                u.name: getter()
+                for u in self.units
+                if callable((getter := getattr(u.robot, "get_controller_input", None)))
+            }
         self._last_action = actions
+        self._last_controller_input = {
+            name: sample for name, sample in controller_inputs.items() if sample is not None
+        }
         rec = self._recorder
         if rec is not None and rec.is_recording:
-            rec.tick(actions, obs, frames)
+            rec.tick(actions, obs, frames, controller_inputs=controller_inputs)
 
     def joint_snapshot(self) -> dict:
         """Per-unit view of the last tick's cache — no CAN reads. ``follower`` and
@@ -193,6 +202,9 @@ class ControlLoop:
             out[u.name] = {
                 "follower": foll,
                 "leader_cmd": _vec(self._last_action.get(u.name)),
+                "controller_cmd": _vec(
+                    (self._last_controller_input.get(u.name) or {}).get("joint_pos")
+                ),
                 "leader_buttons": (list(btns) if btns is not None else None),
                 "leader_grip": (round(grip, 4) if grip is not None else None),
                 "leader_raw": _vec(raw),

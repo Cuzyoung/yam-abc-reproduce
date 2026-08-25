@@ -78,7 +78,11 @@ class MolmoAct(PolicyBase):
         self.logger = get_molmoact_logger()
         self.url = _normalize_server_url(server)
         self.multi_views = True
-        self.action_horizon = 25
+        # Keep transport/release phases coherent while still replanning often.
+        # The server returns 30 actions; the async loop consumes a 20-step
+        # receding-horizon window and retains at least one full window when
+        # accounting for inference staleness.
+        self.action_horizon = 20
 
         # Log configuration
         self.logger.info(f"MolmoAct initialized with URL: {self.url}")
@@ -210,7 +214,10 @@ class MolmoAct(PolicyBase):
                     "timestamp": time.time(), # add timestamp for debugging
                     "instruction": instruction,
                     "state": state,
-                    "normalization_tag": "yam_dual_molmoact2"
+                    "normalization_tag": "yam_dual_molmoact2",
+                    # Cuts the steady-state action-expert latency roughly in half
+                    # on this RTX 4090 host after the first graph capture.
+                    "enable_cuda_graph": True,
                 }
 
             self.logger.info("Preparing HTTP request")

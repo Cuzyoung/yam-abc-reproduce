@@ -690,46 +690,95 @@ class SimPolicy:
             if self.device.type == "cuda":
                 torch.cuda.synchronize()
 
-    @torch.no_grad()
     def infer(
         self,
         obs: dict[str, Any],
         noise: np.ndarray | None = None,
         action_prefix: np.ndarray | None = None,
         prefix_length: int = 0,
+        action_condition: np.ndarray | None = None,
+        condition_weights: np.ndarray | None = None,
+        rtc_beta: float = 5.0,
     ) -> np.ndarray:
+        if (action_condition is None) != (condition_weights is None):
+            raise ValueError("action_condition and condition_weights must be provided together")
+        if action_condition is not None and action_prefix is not None:
+            raise ValueError("Pi RTC action_condition cannot be combined with action_prefix")
         if action_prefix is None and self._fast_graph is not None:
-            return self._fast_graph.infer(obs, noise)
+            if action_condition is None:
+                return self._fast_graph.infer(obs, noise)
         if action_prefix is not None and prefix_length in self._fast_rtc_graphs:
             return self._fast_rtc_graphs[prefix_length].infer(obs, noise, action_prefix)
-        state = normalize(np.asarray(obs["state"], dtype=np.float32), self.norm_stats["state"])
-        batch = {
-            "state": torch.from_numpy(state[None]).float().to(self.device),
-            "actions": torch.zeros(
-                1, self.config.model.chunk_length, self.config.model.action_dim, device=self.device
-            ),
-            "images": {
-                cam: resize_pad_normalize(obs["images"][cam]).unsqueeze(0).to(self.device)
-                for cam in self.config.model.camera_keys
-            },
-            "task_vec_clip": self.task_vec,
-        }
-        noise_t = None
-        if noise is not None:
-            noise_t = torch.from_numpy(noise[None].astype(np.float32)).to(self.device)
-        if action_prefix is None:
-            actions = self.model.sample_actions(batch, num_steps=self.diffusion_steps, noise=noise_t)
-        else:
-            prefix_t = torch.from_numpy(
-                self.normalized_action_prefix(action_prefix, prefix_length)[None]
+        with torch.no_grad():
+            state = normalize(
+                np.asarray(obs["state"], dtype=np.float32), self.norm_stats["state"]
+            )
+            batch = {
+                "state": torch.from_numpy(state[None]).float().to(self.device),
+                "actions": torch.zeros(
+                    1,
+                    self.config.model.chunk_length,
+                    self.config.model.action_dim,
+                    device=self.device,
+                ),
+                "images": {
+                    cam: resize_pad_normalize(obs["images"][cam]).unsqueeze(0).to(self.device)
+                    for cam in self.config.model.camera_keys
+                },
+                "task_vec_clip": self.task_vec,
+            }
+            noise_t = None
+            if noise is not None:
+                noise_t = torch.from_numpy(noise[None].astype(np.float32)).to(self.device)
+
+        if action_condition is not None:
+            m = self.config.model
+            condition = np.asarray(action_condition, dtype=np.float32)
+            if condition.shape != (m.chunk_length, m.action_dim):
+                raise ValueError(
+                    f"action_condition must have shape {(m.chunk_length, m.action_dim)}, "
+                    f"got {condition.shape}"
+                )
+            weights = np.asarray(condition_weights, dtype=np.float32)
+            if weights.shape != (m.chunk_length,):
+                raise ValueError(
+                    f"condition_weights must have shape {(m.chunk_length,)}, got {weights.shape}"
+                )
+            if not np.all(np.isfinite(condition)):
+                raise ValueError("action_condition contains non-finite values")
+            if not np.all(np.isfinite(weights)) or np.any((weights < 0) | (weights > 1)):
+                raise ValueError("condition_weights must be finite values in [0, 1]")
+            condition_t = torch.from_numpy(
+                normalize(condition, self.norm_stats["actions"])[None]
             ).to(device=self.device, dtype=batch["state"].dtype)
-            actions = self.model.sample_actions_rtc(
+            weights_t = torch.from_numpy(weights[None]).to(
+                device=self.device, dtype=batch["state"].dtype
+            )
+            actions = self.model.sample_actions_pi_rtc(
                 batch,
-                prefix_t,
-                prefix_length=prefix_length,
+                condition_t,
+                weights_t,
+                beta=rtc_beta,
                 num_steps=self.diffusion_steps,
                 noise=noise_t,
             )
+        else:
+            with torch.no_grad():
+                if action_prefix is None:
+                    actions = self.model.sample_actions(
+                        batch, num_steps=self.diffusion_steps, noise=noise_t
+                    )
+                else:
+                    prefix_t = torch.from_numpy(
+                        self.normalized_action_prefix(action_prefix, prefix_length)[None]
+                    ).to(device=self.device, dtype=batch["state"].dtype)
+                    actions = self.model.sample_actions_rtc(
+                        batch,
+                        prefix_t,
+                        prefix_length=prefix_length,
+                        num_steps=self.diffusion_steps,
+                        noise=noise_t,
+                    )
         actions_np = actions[0].float().detach().cpu().numpy()
         return unnormalize(actions_np, self.norm_stats["actions"]).astype(np.float32)
 

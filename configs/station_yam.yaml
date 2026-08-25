@@ -9,7 +9,12 @@ robot:
   arm_type: yam             # i2rt ArmType: yam | yam_pro | yam_ultra | big_yam
   num_arm_joints: 6
   leader_gripper_type: yam_teaching_handle  # (only used by motorized yam_lead_* leaders)
-  bilateral_kp: 0.0         # ignored for passive-GELLO leaders (no motors)
+  # Squeeze once to close; release and squeeze again to open. Use "analog" to
+  # restore continuous trigger-following behavior.
+  leader_gripper_mode: toggle
+  gripper_close_duration_s: 1.0  # seconds from fully open to fully closed in toggle mode
+  gripper_force_limit: 60.0  # follower blocked-gripper force limit (N); i2rt default is 50
+  bilateral_kp: 0.2         # leader feedback resistance (motorized leaders; 0.1-0.2 recommended)
   # Robots (follower arm + its gripper) and Controllers (leader + robot it drives).
   # CAN channels are derived from type: yam_left->can_left, passive_gello_left->can_lead_l.
   # `gripper_limits: [closed, open]` (motor rad) pins a follower gripper's travel.
@@ -19,13 +24,13 @@ robot:
   # range from the startup log ("follower gripper ... limits="), check both spans are near
   # the ~6.57 rad stroke (a collapsed one warns), then paste them here.
   robots:
-    - {type: yam_left,  gripper: flexible_4310}
-    - {type: yam_right, gripper: flexible_4310}
-  # Leaders are PASSIVE GELLO arms (motorless CAN encoders, broadcast 0x50F), not
-  # motorized yam_lead_* arms — so they use the PassiveGelloLeader driver.
+    - {type: yam_left,  gripper: linear_4310}
+    - {type: yam_right, gripper: linear_4310}
+  # Motorized YAM leaders with teaching handles (yam_lead_*). Their CAN
+  # channels are derived: yam_lead_left -> can_lead_l, yam_lead_right -> can_lead_r.
   controllers:
-    - {type: passive_gello_left,  controls: yam_left}
-    - {type: passive_gello_right, controls: yam_right}
+    - {type: yam_lead_left,  controls: yam_left}
+    - {type: yam_lead_right, controls: yam_right}
   # A mobile GELLO rig uses mobile_gello_left/right instead — same driver, buses and
   # gripper, but each side carries its own built-in joint_signs (right arm mirrored),
   # copied from the fleet's passive_gello driver. The two sides disagree on the gripper
@@ -58,6 +63,6 @@ control_hz: 30.0
 # Read the values off the ARM monitor (`pos` row) with the arms held at the pose your
 # demonstrations start from, or from an episode's first frame. See docs/deploy.md.
 # deploy_home_pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
-save_root: data/episodes
+save_root: /home/ubuntu/teleop_data
 task_name: unknown
 data_format: default

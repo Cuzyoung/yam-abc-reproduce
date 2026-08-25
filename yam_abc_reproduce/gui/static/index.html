@@ -53,6 +53,12 @@
       <span class="cap">Record</span>
       <div class="controls">
         <button class="btn rec" id="btn-rec" disabled><span class="rec-dot"></span><span id="rec-label">Start Recording</span></button>
+        <label class="chk" title="Save EE position, rotation matrix, quaternion, Euler XYZ and 4x4 transform for state and action">
+          <input type="checkbox" id="record-eepose" checked /> EE pose
+        </label>
+        <span class="mit-log-on" title="Always saves MIT controller input joint targets and follower feedback timestamps">
+          <i></i> MIT gap log · ON
+        </span>
         <div class="lamp" id="rec-lamp"><span class="d"></span><span id="rec-lamp-txt">idle</span></div>
       </div>
     </div>
@@ -208,7 +214,7 @@
     </div>
     <div class="jobrow">
       <label class="chk"><input type="checkbox" id="dp-record" checked /> record rollout</label>
-      <label class="chk"><input type="checkbox" id="dp-rtc" /> RTC (abc)</label>
+      <label class="chk" title="Physical Intelligence inference-time RTC: asynchronous flow inpainting with soft cross-chunk guidance. Requires an RTC-capable ABC or MolmoAct2 flow server."><input type="checkbox" id="dp-rtc" disabled /> Pi RTC (flow)</label>
       <label class="fld"><span>rollout save path</span>
         <input id="dp-save" placeholder="data/rollouts/&lt;name&gt;" value="data/rollouts/pi0" size="24" /></label>
       <label class="fld" title="Ramp the arms here before the policy takes over, so its first observation is in-distribution. Pre-filled from `deploy_home_pose` in the station YAML; clear it to skip homing."><span>home pose (optional)</span>
@@ -222,6 +228,6 @@
     <pre id="dp-logs" class="logs"></pre>
   </div>
 
-  <script src="/app.js"></script>
+  <script src="/app.js?v=mit-gap-log-1"></script>
 </body>
 </html>

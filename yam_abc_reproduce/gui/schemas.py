@@ -6,7 +6,17 @@ from pydantic import BaseModel
 
 
 class StartRecording(BaseModel):
-    task_name: str = "pick_and_place"
+    task_name: str
+    include_eepose: bool = True
+    save_root: str | None = None
+    data_format: str | None = None
+
+
+class RecordingOptions(BaseModel):
+    include_eepose: bool | None = None
+    save_root: str | None = None
+    data_format: str | None = None
+    task_name: str | None = None
 
 
 class ZeroGello(BaseModel):
@@ -59,13 +69,13 @@ class DeployStart(BaseModel):
     record: bool = True                       # log the rollout as an episode
     save_root: str = "data/rollouts/pi0"      # rollouts: data/rollouts/<policy>/<task>/<ep>
     home_pose: list[float] | None = None      # move here before the policy runs (demo start pose)
-    rtc: bool = False                         # real-time chunking (abc: prefix-conditioned)
-    # RTC knobs, mirroring ABC eval: P frozen-prefix rows, H rows streamed per
-    # chunk (= execute_chunk_dim), re-query when L rows remain (= rtc_inference_lead_steps).
-    rtc_prefix_length: int = 4                # P
-    rtc_action_horizon: int = 15              # H
-    rtc_lead_steps: int = 4                   # L
+    rtc: bool = False                         # Pi inference-time RTC (ABC flow server)
+    rtc_min_horizon: int | None = None        # s_min; defaults to model horizon / 2
+    rtc_initial_delay_steps: int | None = None  # server benchmark default, else generic 4
+    rtc_delay_buffer_size: int = 10           # b; conservative max over this history
+    rtc_beta: float = 5.0                     # PiGDM guidance clipping
     # Safety: cap each arm joint to +-this speed in rad/s (truncate + warn), so an
     # OOD policy can't command a fast large jump. Speed-based so the limit is
     # control_hz-invariant. <=0 disables.
     max_joint_speed: float = 1.5
+    max_consecutive_clamped_steps: int = 30   # RTC fail-closed after persistent mismatch

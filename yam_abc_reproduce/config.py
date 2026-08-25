@@ -195,6 +195,11 @@ class RobotConfig:
     num_arm_joints: int = 6  # arm DOFs, excluding the gripper
     gripper_type: str = "linear_4310"  # follower's powered gripper (fallback)
     leader_gripper_type: str = "yam_teaching_handle"
+    # ``analog`` mirrors the trigger continuously. ``toggle`` treats each full
+    # squeeze as one edge: close, release, squeeze again to open.
+    leader_gripper_mode: str = "analog"
+    gripper_close_duration_s: float = 0.0  # toggle close ramp; 0 keeps immediate closing
+    gripper_force_limit: float = 50.0  # follower blocked-gripper force limit (N)
     ee_mass: float | None = None  # override link_6 mass (kg) for i2rt gravity comp
     follower_channel: str = "can_left"
     leader_channel: str = "can_lead_l"
@@ -241,6 +246,8 @@ class CameraConfig:
     height: int = 480
     fps: int = 30
     enable_depth: bool = False
+    exposure_us: int | None = None  # fixed RGB exposure (us); None = leave sensor defaults
+    white_balance: int | None = None  # fixed WB (K); None = leave sensor defaults
 
 
 @dataclass
@@ -391,7 +398,9 @@ def apply_station_form(base: StationConfig, form: dict[str, Any]) -> StationConf
     if form.get("save_root"):
         cfg.save_root = form["save_root"]
     if form.get("task_name") is not None:
-        cfg.task_name = form["task_name"] or cfg.task_name
+        # Blank is meaningful: it must clear a stale/default task so the physical
+        # record button cannot silently label a new episode with the previous task.
+        cfg.task_name = form["task_name"].strip()
     return cfg
 
 
